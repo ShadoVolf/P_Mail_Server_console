@@ -192,30 +192,30 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 2: конфигурация».
 
-### Шаг 3. Хранилище писем — mail_server/storage.py — статус: НЕ НАЧАТ
+### Шаг 3. Хранилище писем — mail_server/storage.py — статус: ВЫПОЛНЕН
 
 Цель: сохранение и выдача писем; одно письмо — один файл .eml.
 
 Состав работ:
 
-- [ ] Класс `MailStorage(root)`:
-  - [ ] `__init__(root)` — создаёт корневой каталог при необходимости;
-  - [ ] `mailbox_dir(login)` — каталог ящика; защита от выхода за пределы root (проверка resolve);
-  - [ ] `save_message(login, data: bytes) -> uid` — запись в файл `<uid>.eml`; uid из отметки времени (наносекунды) + счётчика, не переиспользуется;
-  - [ ] `list_messages(login) -> [(uid, размер)]` — по возрастанию uid;
-  - [ ] `get_message(login, uid) -> bytes` или None;
-  - [ ] `delete_messages(login, uids)` — физическое удаление (вызывается POP3 при QUIT).
-- [ ] Письмо с несколькими локальными получателями сохраняется отдельно в каждый ящик.
+- [x] Класс `MailStorage(root)`:
+  - [x] `__init__(root)` — создаёт корневой каталог при необходимости;
+  - [x] `mailbox_dir(login)` — каталог ящика; защита от выхода за пределы root (проверка resolve);
+  - [x] `save_message(login, data: bytes) -> uid` — запись в файл `<uid>.eml`; uid из отметки времени (наносекунды) + счётчика, не переиспользуется;
+  - [x] `list_messages(login) -> [(uid, размер)]` — по возрастанию uid;
+  - [x] `get_message(login, uid) -> bytes` или None;
+  - [x] `delete_messages(login, uids)` — физическое удаление (вызывается POP3 при QUIT).
+- [x] Письмо с несколькими локальными получателями сохраняется отдельно в каждый ящик.
 
 Тесты (tests/test_storage.py):
 
-- [ ] сохранить и прочитать письмо — байты совпадают;
-- [ ] list_messages возвращает корректные размеры по возрастанию uid;
-- [ ] get_message несуществующего uid -> None;
-- [ ] каталог ящика создаётся автоматически;
-- [ ] delete_messages удаляет только указанные файлы;
-- [ ] login вида «../etc» или «a/b» вызывает ошибку (path traversal);
-- [ ] ящики изолированы: письмо alice не видно в bob.
+- [x] сохранить и прочитать письмо — байты совпадают;
+- [x] list_messages возвращает корректные размеры по возрастанию uid;
+- [x] get_message несуществующего uid -> None;
+- [x] каталог ящика создаётся автоматически;
+- [x] delete_messages удаляет только указанные файлы;
+- [x] login вида «../etc» или «a/b» вызывает ошибку (path traversal);
+- [x] ящики изолированы: письмо alice не видно в bob.
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 3: хранилище писем».
 
@@ -381,6 +381,7 @@ P_Mail_Server_console/
 | 2026-12-04 | 0 | Составлен план работ; PLAN.md опубликован в ветке main | Файл доступен в репозитории; план соответствует постановке задачи |
 | 2026-12-04 | 1 | Каркас репозитория: каталоги mail_server/ и tests/, requirements.txt, requirements-dev.txt, .gitignore, config.example.json, smoke-тест tests/test_cli.py | python -m pytest — 1 тест пройден; коммит eca0401 |
 | 2026-12-04 | 2 | mail_server/config.py: ConfigError, Mailbox, ServerSettings, Config, build_config, load_config; tests/test_config.py (36 тестов) | python -m pytest — 37 тестов пройдено (1 smoke + 36 config) |
+| 2026-12-04 | 3 | mail_server/storage.py: StorageError, MailStorage (mailbox_dir, save_message, list_messages, get_message, delete_messages), uid из наносекунд + счётчик, защита от path traversal; tests/test_storage.py (12 тестов) | python -m pytest — 49 тестов пройдено (1 smoke + 36 config + 12 storage) |
 
 Новые записи добавляются после каждого завершённого шага.
 
