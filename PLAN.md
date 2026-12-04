@@ -219,31 +219,31 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 3: хранилище писем».
 
-### Шаг 4. SMTP-сервер — mail_server/smtp_server.py — статус: НЕ НАЧАТ
+### Шаг 4. SMTP-сервер — mail_server/smtp_server.py — статус: ВЫПОЛНЕН
 
 Цель: приём писем по SMTP; поддержка AUTH и открытого режима; только локальная доставка (без релея).
 
 Состав работ:
 
-- [ ] Класс `SMTPServer`: `start()` / `stop()` — Controller aiosmtpd на `settings.smtp_host:smtp_port`.
-- [ ] Обработчик:
-  - [ ] AUTH PLAIN и AUTH LOGIN; успех — фиксация логина сессии; неудача — 535;
-  - [ ] при `smtp_auth_required=true` и не пройденном AUTH — отказ 530 Authentication required;
-  - [ ] RCPT TO: локальная часть должна совпадать с логином ящика, домен (если указан) — с доменом ящика; иначе 550 No such user; релей на внешние адреса запрещён;
-  - [ ] MAIL FROM — любой адрес (может быть внешним);
-  - [ ] handle_DATA: сохранить копию письма в ящик каждого получателя, ответ 250 Message accepted for delivery.
-- [ ] Все события (старт/стоп, соединение, AUTH, MAIL, RCPT, приём письма, ошибки) — в консоль (ASCII), через console.py.
+- [x] Класс `SMTPServer`: `start()` / `stop()` — Controller aiosmtpd на `settings.smtp_host:smtp_port`.
+- [x] Обработчик:
+  - [x] AUTH PLAIN и AUTH LOGIN; успех — фиксация логина сессии; неудача — 535;
+  - [x] при `smtp_auth_required=true` и не пройденном AUTH — отказ 530 Authentication required;
+  - [x] RCPT TO: локальная часть должна совпадать с логином ящика, домен (если указан) — с доменом ящика; иначе 550 No such user; релей на внешние адреса запрещён;
+  - [x] MAIL FROM — любой адрес (может быть внешним);
+  - [x] handle_DATA: сохранить копию письма в ящик каждого получателя, ответ 250 Message accepted for delivery.
+- [x] Все события (старт/стоп, соединение, AUTH, MAIL, RCPT, приём письма, ошибки) — в консоль (ASCII), через console.py.
 
 Сценарии (проверяются тестами):
 
-- [ ] открытый режим: письмо без AUTH принимается и попадает в хранилище;
-- [ ] открытый режим: неизвестный получатель -> 550;
-- [ ] режим с паролем: отправка без AUTH -> 530;
-- [ ] режим с паролем: AUTH PLAIN с верным паролем -> письмо доставлено;
-- [ ] режим с паролем: AUTH LOGIN с верным паролем -> письмо доставлено;
-- [ ] режим с паролем: неверный пароль -> 535;
-- [ ] ящик с пустым паролем: AUTH с любым паролем проходит;
-- [ ] письмо двум локальным получателям -> лежит в обоих ящиках.
+- [x] открытый режим: письмо без AUTH принимается и попадает в хранилище;
+- [x] открытый режим: неизвестный получатель -> 550;
+- [x] режим с паролем: отправка без AUTH -> 530;
+- [x] режим с паролем: AUTH PLAIN с верным паролем -> письмо доставлено;
+- [x] режим с паролем: AUTH LOGIN с верным паролем -> письмо доставлено;
+- [x] режим с паролем: неверный пароль -> 535;
+- [x] ящик с пустым паролем: AUTH с любым паролем проходит;
+- [x] письмо двум локальным получателям -> лежит в обоих ящиках.
 
 Тесты: tests/test_smtp.py — по одному тесту на каждый сценарий (8); сервер в тестах на 127.0.0.1 и свободном порту.
 
@@ -329,7 +329,7 @@ P_Mail_Server_console/
 - [ ] `main.py` (argparse):
   - [ ] подкоманда `serve` — запуск SMTP и POP3 вместе; строки вида `SMTP listening on 127.0.0.1:8025`; Ctrl+C (SIGINT) — корректная остановка;
   - [ ] подкоманда `send` — аргументы: --config, --from, --to, --subject, --body, --host, --port, --user, --password;
-  - [ ] подкоманда `fetch` — аргументы: --config, --user, --password, --host, --port, --limit, --top, --delete, --list-only;
+  - [ ] подкоманда `fetch` — аргументы: --config, --host, --port, --user, --password, --host, --port, --limit, --top, --delete, --list-only;
   - [ ] `--config` по умолчанию config.json.
 - [ ] `__main__.py` — вызов main().
 
@@ -382,6 +382,7 @@ P_Mail_Server_console/
 | 2026-12-04 | 1 | Каркас репозитория: каталоги mail_server/ и tests/, requirements.txt, requirements-dev.txt, .gitignore, config.example.json, smoke-тест tests/test_cli.py | python -m pytest — 1 тест пройден; коммит eca0401 |
 | 2026-12-04 | 2 | mail_server/config.py: ConfigError, Mailbox, ServerSettings, Config, build_config, load_config; tests/test_config.py (36 тестов) | python -m pytest — 37 тестов пройдено (1 smoke + 36 config) |
 | 2026-12-04 | 3 | mail_server/storage.py: StorageError, MailStorage (mailbox_dir, save_message, list_messages, get_message, delete_messages), uid из наносекунд + счётчик, защита от path traversal; tests/test_storage.py (12 тестов) | python -m pytest — 49 тестов пройдено (1 smoke + 36 config + 12 storage) |
+| 2026-12-04 | 4 | mail_server/smtp_server.py: SMTPServer (start/stop, Controller aiosmtpd), SMTPHandler (authenticate через официальный authenticator API: AUTH PLAIN/LOGIN, 530/535), проверка RCPT — только локальные ящики, иначе 550, релей запрещён; копия письма в ящик каждого получателя; mail_server/console.py (минимальная версия по требованию шага 4: log/warn/err, строки [HH:MM:SS], только ASCII); tests/test_smtp.py (12 тестов: 8 сценариев + 4 дополнительных) | python -m pytest — 61 тест пройден (49 + 12 smtp) |
 
 Новые записи добавляются после каждого завершённого шага.
 
