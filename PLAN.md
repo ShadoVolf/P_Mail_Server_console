@@ -149,18 +149,18 @@ P_Mail_Server_console/
 
 Приёмка: файл открывается по ссылке https://github.com/ShadoVolf/P_Mail_Server_console/blob/main/PLAN.md и соответствует постановке задачи.
 
-### Шаг 1. Каркас репозитория — статус: НЕ НАЧАТ
+### Шаг 1. Каркас репозитория — статус: ВЫПОЛНЕН
 
 Цель: подготовить пустой каркас проекта, чтобы дальше добавлять модули по шагам.
 
 Состав работ:
 
-- [ ] Создать каталоги `mail_server/` и `tests/` с пустыми `__init__.py`.
-- [ ] Создать `requirements.txt` (aiosmtpd).
-- [ ] Создать `requirements-dev.txt` (pytest).
-- [ ] Создать `.gitignore`: `__pycache__/`, `*.pyc`, `mail_storage/`, `.pytest_cache/`.
-- [ ] Создать `config.example.json` — пример из раздела 4.1.
-- [ ] Добавить smoke-тест `tests/test_cli.py`: пакет `mail_server` импортируется.
+- [x] Создать каталоги `mail_server/` и `tests/` с пустыми `__init__.py`.
+- [x] Создать `requirements.txt` (aiosmtpd).
+- [x] Создать `requirements-dev.txt` (pytest).
+- [x] Создать `.gitignore`: `__pycache__/`, `*.pyc`, `mail_storage/`, `.pytest_cache/`.
+- [x] Создать `config.example.json` — пример из раздела 4.1.
+- [x] Добавить smoke-тест `tests/test_cli.py`: пакет `mail_server` импортируется.
 
 Приёмка: `python -m pytest` проходит (1 тест); дерево каталогов соответствует разделу 3; коммит «Шаг 1: каркас репозитория».
 
@@ -379,6 +379,7 @@ P_Mail_Server_console/
 | Дата | Шаг | Что сделано | Проверка |
 |---|---|---|---|
 | 2026-12-04 | 0 | Составлен план работ; PLAN.md опубликован в ветке main | Файл доступен в репозитории; план соответствует постановке задачи |
+| 2026-12-04 | 1 | Каркас репозитория: каталоги mail_server/ и tests/, requirements.txt, requirements-dev.txt, .gitignore, config.example.json, smoke-тест tests/test_cli.py | python -m pytest — 1 тест пройден; коммит eca0401 |
 
 Новые записи добавляются после каждого завершённого шага.
 
