@@ -1,0 +1,15 @@
+{
+  "settings": {
+    "smtp_host": "127.0.0.1",
+    "smtp_port": 8025,
+    "pop3_host": "127.0.0.1",
+    "pop3_port": 8110,
+    "smtp_auth_required": true,
+    "pop3_auth_required": true,
+    "storage_root": "mail_storage"
+  },
+  "mailboxes": [
+    {"login": "alice", "password": "secret-alice", "domain": "example.local"},
+    {"login": "bob",   "password": "",             "domain": "example.local"}
+  ]
+}

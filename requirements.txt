@@ -1,0 +1,2 @@
+# Runtime dependencies of the mail server.
+aiosmtpd==1.4.6

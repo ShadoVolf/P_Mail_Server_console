@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+mail_storage/
+.pytest_cache/
