@@ -164,31 +164,31 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` проходит (1 тест); дерево каталогов соответствует разделу 3; коммит «Шаг 1: каркас репозитория».
 
-### Шаг 2. Конфигурация — mail_server/config.py — статус: НЕ НАЧАТ
+### Шаг 2. Конфигурация — mail_server/config.py — статус: ВЫПОЛНЕН
 
 Цель: загрузка, разбор и валидация config.json.
 
 Состав работ:
 
-- [ ] Класс `ConfigError(Exception)` — понятные сообщения об ошибках конфигурации.
-- [ ] Класс `Mailbox`: поля login, password, domain; свойство `address` -> `login@domain`; свойство `open` -> True, если пароль пустой.
-- [ ] Класс `ServerSettings`: 7 полей из раздела 4.2 со значениями по умолчанию.
-- [ ] Класс `Config`: settings + mailboxes; метод `mailbox(login)` -> Mailbox или None (логин приводится к нижнему регистру).
-- [ ] Функция `build_config(data: dict) -> Config` — из словаря со всеми проверками раздела 4.2.
-- [ ] Функция `load_config(path: str) -> Config` — чтение файла + build_config.
+- [x] Класс `ConfigError(Exception)` — понятные сообщения об ошибках конфигурации.
+- [x] Класс `Mailbox`: поля login, password, domain; свойство `address` -> `login@domain`; свойство `open` -> True, если пароль пустой.
+- [x] Класс `ServerSettings`: 7 полей из раздела 4.2 со значениями по умолчанию.
+- [x] Класс `Config`: settings + mailboxes; метод `mailbox(login)` -> Mailbox или None (логин приводится к нижнему регистру).
+- [x] Функция `build_config(data: dict) -> Config` — из словаря со всеми проверками раздела 4.2.
+- [x] Функция `load_config(path: str) -> Config` — чтение файла + build_config.
 
 Тесты (tests/test_config.py):
 
-- [ ] полный корректный конфиг загружается;
-- [ ] значения по умолчанию при минимальном конфиге (только mailboxes);
-- [ ] ошибка: файл не существует;
-- [ ] ошибка: битый JSON;
-- [ ] ошибка: повторяющийся логин (в разном регистре);
-- [ ] ошибка: пустой логин и логин с недопустимыми символами («a/b», «..», «a b»);
-- [ ] ошибка: порт 0, порт 65536, порт не целое число;
-- [ ] ошибка: smtp_auth_required не bool;
-- [ ] логин приводится к нижнему регистру, mailbox("ALICE") находит ящик;
-- [ ] пустой пароль -> Mailbox.open == True.
+- [x] полный корректный конфиг загружается;
+- [x] значения по умолчанию при минимальном конфиге (только mailboxes);
+- [x] ошибка: файл не существует;
+- [x] ошибка: битый JSON;
+- [x] ошибка: повторяющийся логин (в разном регистре);
+- [x] ошибка: пустой логин и логин с недопустимыми символами («a/b», «..», «a b»);
+- [x] ошибка: порт 0, порт 65536, порт не целое число;
+- [x] ошибка: smtp_auth_required не bool;
+- [x] логин приводится к нижнему регистру, mailbox("ALICE") находит ящик;
+- [x] пустой пароль -> Mailbox.open == True.
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 2: конфигурация».
 
@@ -380,6 +380,7 @@ P_Mail_Server_console/
 |---|---|---|---|
 | 2026-12-04 | 0 | Составлен план работ; PLAN.md опубликован в ветке main | Файл доступен в репозитории; план соответствует постановке задачи |
 | 2026-12-04 | 1 | Каркас репозитория: каталоги mail_server/ и tests/, requirements.txt, requirements-dev.txt, .gitignore, config.example.json, smoke-тест tests/test_cli.py | python -m pytest — 1 тест пройден; коммит eca0401 |
+| 2026-12-04 | 2 | mail_server/config.py: ConfigError, Mailbox, ServerSettings, Config, build_config, load_config; tests/test_config.py (36 тестов) | python -m pytest — 37 тестов пройдено (1 smoke + 36 config) |
 
 Новые записи добавляются после каждого завершённого шага.
 
