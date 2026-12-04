@@ -329,7 +329,7 @@ P_Mail_Server_console/
 - [ ] `main.py` (argparse):
   - [ ] подкоманда `serve` — запуск SMTP и POP3 вместе; строки вида `SMTP listening on 127.0.0.1:8025`; Ctrl+C (SIGINT) — корректная остановка;
   - [ ] подкоманда `send` — аргументы: --config, --from, --to, --subject, --body, --host, --port, --user, --password;
-  - [ ] подкоманда `fetch` — аргументы: --config, --host, --port, --user, --password, --host, --port, --limit, --top, --delete, --list-only;
+  - [ ] подкоманда `fetch` — аргументы: --config, --user, --password, --host, --port, --limit, --top, --delete, --list-only;
   - [ ] `--config` по умолчанию config.json.
 - [ ] `__main__.py` — вызов main().
 
