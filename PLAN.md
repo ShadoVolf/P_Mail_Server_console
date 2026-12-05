@@ -343,36 +343,36 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 7: точка входа и консоль».
 
-### Шаг 8. Сквозные тесты, README, финальная проверка — статус: НЕ НАЧАТ
+### Шаг 8. Сквозные тесты, README, финальная проверка — статус: ВЫПОЛНЕН
 
 Цель: полный цикл «отправка -> приём» и документация.
 
 Состав работ:
 
-- [ ] tests/test_e2e.py:
-  - [ ] сценарий «без пароля»: оба флага false; send -> fetch -> содержимое совпадает;
-  - [ ] сценарий «с паролем»: оба флага true; send с AUTH -> fetch с паролем;
-  - [ ] письмо нескольким получателям -> у каждого своя копия;
-  - [ ] fetch с --delete -> повторный fetch пуст.
-- [ ] README.md: назначение, установка (pip install -r requirements.txt), формат config.json, команды serve/send/fetch с примерами, описание режимов паролей, запуск тестов (pip install -r requirements-dev.txt; python -m pytest).
-- [ ] Финальная проверка:
-  - [ ] `python -m pytest` — все тесты зелёные (ожидается порядка 50);
-  - [ ] ручная проверка serve / send / fetch;
-  - [ ] в коде нет отладочных print (весь вывод через console.py);
-  - [ ] все пункты разделов 7 и 8 отмечены [x].
+- [x] tests/test_e2e.py:
+  - [x] сценарий «без пароля»: оба флага false; send -> fetch -> содержимое совпадает;
+  - [x] сценарий «с паролем»: оба флага true; send с AUTH -> fetch с паролем;
+  - [x] письмо нескольким получателям -> у каждого своя копия;
+  - [x] fetch с --delete -> повторный fetch пуст.
+- [x] README.md: назначение, установка (pip install -r requirements.txt), формат config.json, команды serve/send/fetch с примерами, описание режимов паролей, запуск тестов (pip install -r requirements-dev.txt; python -m pytest).
+- [x] Финальная проверка:
+  - [x] `python -m pytest` — все тесты зелёные (ожидается порядка 50);
+  - [x] ручная проверка serve / send / fetch;
+  - [x] в коде нет отладочных print (весь вывод через console.py);
+  - [x] все пункты разделов 7 и 8 отмечены [x].
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 8: e2e и README».
 
 ## 8. Итоговая приёмка проекта
 
-- [ ] `python -m pytest` проходит все тесты;
-- [ ] `python -m mail_server serve` запускает оба сервера и чисто останавливается по Ctrl+C;
-- [ ] send доставляет письмо, fetch получает и печатает его;
-- [ ] режим без пароля и режим с паролем проверены оба;
-- [ ] ящики добавляются только правкой config.json (без изменения кода);
-- [ ] консольный вывод — только ASCII;
-- [ ] README достаточен для запуска без чтения кода;
-- [ ] все пункты раздела 7 отмечены [x].
+- [x] `python -m pytest` проходит все тесты;
+- [x] `python -m mail_server serve` запускает оба сервера и чисто останавливается по Ctrl+C;
+- [x] send доставляет письмо, fetch получает и печатает его;
+- [x] режим без пароля и режим с паролем проверены оба;
+- [x] ящики добавляются только правкой config.json (без изменения кода);
+- [x] консольный вывод — только ASCII;
+- [x] README достаточен для запуска без чтения кода;
+- [x] все пункты раздела 7 отмечены [x].
 
 ## 9. Журнал выполнения
 
@@ -386,6 +386,7 @@ P_Mail_Server_console/
 | 2026-12-04 | 5 | mail_server/pop3_server.py: POP3Server (start/stop, asyncio.start_server в фоновом цикле), _POP3Session (AUTHORIZATION -> TRANSACTION -> UPDATE, CAPA/USER/PASS/STAT/LIST/UIDL/RETR/TOP/DELE/RSET/NOOP/QUIT, byte-stuffing точек, маскирование паролей в console.py); tests/test_pop3.py (17 тестов через poplib и сырой сокет) | python -m pytest — 78 тестов пройдено (61 + 17 pop3) |
 | 2026-12-05 | 6 | mail_server/clients.py: send_message (EmailMessage: From/To/Subject/Date, текст в UTF-8, сериализация policy.SMTP; AUTH PLAIN, при отказе AUTH LOGIN; sendmail; результат accepted/код ошибки в консоль), fetch_messages (poplib.POP3: USER/PASS, RETR/TOP, разбор From/To/Subject/Date/размер/тело, при delete=True — DELE + QUIT, класс FetchedMessage), describe_message (компактное ASCII-представление, экранирование не-ASCII); tests/test_clients.py (12 тестов: 6 сценариев шага + 6 дополнительных) | python -m pytest — 90 тестов пройдено (78 + 12 clients) |
 | 2026-12-05 | 7 | mail_server/main.py (argparse: подкоманды serve/send/fetch; --config по умолчанию config.json; --host/--port по умолчанию из конфигурации, --limit/--top только неотрицательные; коды выхода: 0 успех, 1 ошибка выполнения, 2 ошибка конфигурации; serve: обработчики SIGINT/SIGTERM устанавливаются до старта серверов, оба сервера останавливаются в обратном порядке), mail_server/__main__.py (точка входа python -m mail_server), console.py финализирован (log/warn/err, строки [HH:MM:SS], экранирование не-ASCII через backslashreplace); tests/test_cli.py (17 тестов: 5 пунктов шага + 12 дополнительных: --help всех подкоманд, остановка по SIGTERM, отсутствие конфига у всех подкоманд с кодом 2, значение --config по умолчанию, --list-only, --delete, неверный POP3-пароль с кодом 1, пароли не попадают в вывод) | python -m pytest — 107 тестов пройдено (90 + 17 cli); коммит 76c0460 |
+| 2026-12-05 | 8 | tests/test_e2e.py (5 тестов: 4 сценария шага — полный цикл send -> fetch в режиме без пароля и в режиме с паролем с совпадением содержимого, письмо нескольким получателям с побайтовой копией в каждом ящике, fetch с --delete с пустым повторным fetch; плюс смешанный режим — открытый ящик при включённых флагах; всё на настоящих процессах: serve как отдельный процесс, send/fetch как процессы CLI, реальный config.json и каталог хранения; проверки: ASCII-вывод serve и CLI, отсутствие паролей в выводе, чистая остановка serve с кодом 0), README.md (назначение, требования, установка, формат config.json с таблицами настроек и ящиков, режимы паролей двух уровней, команды serve/send/fetch с примерами, хранилище, запуск тестов, структура проекта) | python -m pytest — 112 тестов пройдено (107 + 5 e2e); ручная проверка serve/send/fetch (ASCII-вывод, коды выхода, чистая остановка по SIGTERM); print только в console.py; коммит dc37182 |
 
 Новые записи добавляются после каждого завершённого шага.
 
