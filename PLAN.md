@@ -1,4 +1,4 @@
-# PLAN.md — план работ: простой почтовый сервер (SMTP + POP3) на Python
+successfully downloaded text file (SHA: 33fd5066a2aff3d83b7af2b7963fca93b82643c3)# PLAN.md — план работ: простой почтовый сервер (SMTP + POP3) на Python
 
 **Репозиторий:** https://github.com/ShadoVolf/P_Mail_Server_console
 **Дата составления плана:** 2026-12-04
@@ -249,45 +249,45 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 4: SMTP-сервер».
 
-### Шаг 5. POP3-сервер — mail_server/pop3_server.py — статус: НЕ НАЧАТ
+### Шаг 5. POP3-сервер — mail_server/pop3_server.py — статус: ВЫПОЛНЕН
 
 Цель: выдача писем по POP3 (RFC 1939) на asyncio.
 
 Состав работ:
 
-- [ ] Класс `POP3Server`: `start()` / `stop()` — asyncio.start_server на `settings.pop3_host:pop3_port`.
-- [ ] Состояния сессии: AUTHORIZATION -> TRANSACTION -> UPDATE (по QUIT).
-- [ ] Команды:
-  - [ ] CAPA — список возможностей (USER, TOP, UIDL);
-  - [ ] USER <login> — ящик должен существовать, иначе -ERR;
-  - [ ] PASS <password> — правила: pop3_auth_required=false -> пароль не проверяется; true -> точное совпадение; открытый ящик (пароль «») -> любой пароль;
-  - [ ] STAT — +OK <число писем> <суммарный размер>;
-  - [ ] LIST [n] — размеры всех писем или письма n; n вне диапазона -> -ERR;
-  - [ ] UIDL [n] — uid писем;
-  - [ ] RETR n — полное письмо с byte-stuffing (строка, начинающаяся с точки, экранируется второй точкой; завершение `\r\n.\r\n`);
-  - [ ] TOP n k — заголовки + первые k строк тела;
-  - [ ] DELE n — пометка на удаление (физически не удаляет);
-  - [ ] RSET — снять все пометки;
-  - [ ] NOOP, QUIT — по RFC (QUIT применяет удаления);
-  - [ ] неизвестная команда -> -ERR.
-- [ ] Все команды и ответы — в консоль (ASCII), через console.py.
+- [x] Класс `POP3Server`: `start()` / `stop()` — asyncio.start_server на `settings.pop3_host:pop3_port`.
+- [x] Состояния сессии: AUTHORIZATION -> TRANSACTION -> UPDATE (по QUIT).
+- [x] Команды:
+  - [x] CAPA — список возможностей (USER, TOP, UIDL);
+  - [x] USER <login> — ящик должен существовать, иначе -ERR;
+  - [x] PASS <password> — правила: pop3_auth_required=false -> пароль не проверяется; true -> точное совпадение; открытый ящик (пароль «») -> любой пароль;
+  - [x] STAT — +OK <число писем> <суммарный размер>;
+  - [x] LIST [n] — размеры всех писем или письма n; n вне диапазона -> -ERR;
+  - [x] UIDL [n] — uid писем;
+  - [x] RETR n — полное письмо с byte-stuffing (строка, начинающаяся с точки, экранируется второй точкой; завершение `\r\n.\r\n`);
+  - [x] TOP n k — заголовки + первые k строк тела;
+  - [x] DELE n — пометка на удаление (физически не удаляет);
+  - [x] RSET — снять все пометки;
+  - [x] NOOP, QUIT — по RFC (QUIT применяет удаления);
+  - [x] неизвестная команда -> -ERR.
+- [x] Все команды и ответы — в консоль (ASCII), через console.py.
 
 Тесты (tests/test_pop3.py), через poplib и сырой сокет:
 
-- [ ] USER несуществующего ящика -> -ERR;
-- [ ] неверный пароль при pop3_auth_required=true -> -ERR;
-- [ ] верный пароль -> вход, STAT работает;
-- [ ] pop3_auth_required=false -> вход с любым паролем;
-- [ ] открытый ящик (пароль «») при pop3_auth_required=true -> вход с любым паролем;
-- [ ] STAT: числа соответствуют письмам;
-- [ ] LIST и LIST n;
-- [ ] UIDL;
-- [ ] RETR: содержимое совпадает с отправленным (poplib сам снимает stuffing);
-- [ ] TOP n 0 — только заголовки; TOP n k — k строк тела;
-- [ ] DELE + QUIT -> письмо удалено из хранилища;
-- [ ] DELE + RSET + QUIT -> письмо сохранено;
-- [ ] LIST n вне диапазона -> -ERR;
-- [ ] два ящика: письма независимы.
+- [x] USER несуществующего ящика -> -ERR;
+- [x] неверный пароль при pop3_auth_required=true -> -ERR;
+- [x] верный пароль -> вход, STAT работает;
+- [x] pop3_auth_required=false -> вход с любым паролем;
+- [x] открытый ящик (пароль «») при pop3_auth_required=true -> вход с любым паролем;
+- [x] STAT: числа соответствуют письмам;
+- [x] LIST и LIST n;
+- [x] UIDL;
+- [x] RETR: содержимое совпадает с отправленным (poplib сам снимает stuffing);
+- [x] TOP n 0 — только заголовки; TOP n k — k строк тела;
+- [x] DELE + QUIT -> письмо удалено из хранилища;
+- [x] DELE + RSET + QUIT -> письмо сохранено;
+- [x] LIST n вне диапазона -> -ERR;
+- [x] два ящика: письма независимы.
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 5: POP3-сервер».
 
@@ -383,6 +383,7 @@ P_Mail_Server_console/
 | 2026-12-04 | 2 | mail_server/config.py: ConfigError, Mailbox, ServerSettings, Config, build_config, load_config; tests/test_config.py (36 тестов) | python -m pytest — 37 тестов пройдено (1 smoke + 36 config) |
 | 2026-12-04 | 3 | mail_server/storage.py: StorageError, MailStorage (mailbox_dir, save_message, list_messages, get_message, delete_messages), uid из наносекунд + счётчик, защита от path traversal; tests/test_storage.py (12 тестов) | python -m pytest — 49 тестов пройдено (1 smoke + 36 config + 12 storage) |
 | 2026-12-04 | 4 | mail_server/smtp_server.py: SMTPServer (start/stop, Controller aiosmtpd), SMTPHandler (authenticate через официальный authenticator API: AUTH PLAIN/LOGIN, 530/535), проверка RCPT — только локальные ящики, иначе 550, релей запрещён; копия письма в ящик каждого получателя; mail_server/console.py (минимальная версия по требованию шага 4: log/warn/err, строки [HH:MM:SS], только ASCII); tests/test_smtp.py (12 тестов: 8 сценариев + 4 дополнительных) | python -m pytest — 61 тест пройден (49 + 12 smtp) |
+| 2026-12-04 | 5 | mail_server/pop3_server.py: POP3Server (start/stop, asyncio.start_server в фоновом цикле), _POP3Session (AUTHORIZATION -> TRANSACTION -> UPDATE, CAPA/USER/PASS/STAT/LIST/UIDL/RETR/TOP/DELE/RSET/NOOP/QUIT, byte-stuffing точек, маскирование паролей в console.py); tests/test_pop3.py (17 тестов через poplib и сырой сокет) | python -m pytest — 78 тестов пройдено (61 + 17 pop3) |
 
 Новые записи добавляются после каждого завершённого шага.
 
