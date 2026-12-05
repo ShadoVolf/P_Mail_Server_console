@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: 33fd5066a2aff3d83b7af2b7963fca93b82643c3)# PLAN.md — план работ: простой почтовый сервер (SMTP + POP3) на Python
+# PLAN.md — план работ: простой почтовый сервер (SMTP + POP3) на Python
 
 **Репозиторий:** https://github.com/ShadoVolf/P_Mail_Server_console
 **Дата составления плана:** 2026-12-04
@@ -291,31 +291,31 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 5: POP3-сервер».
 
-### Шаг 6. Консольные клиенты — mail_server/clients.py — статус: НЕ НАЧАТ
+### Шаг 6. Консольные клиенты — mail_server/clients.py — статус: ВЫПОЛНЕН
 
 Цель: отправка и приём писем из командной строки.
 
 Состав работ:
 
-- [ ] `send_message(host, port, sender, recipient, subject, body, user=None, password=None)`:
-  - [ ] smtplib.SMTP; при заданных user/password — AUTH PLAIN, при отказе AUTH LOGIN;
-  - [ ] письмо собирается email.message.EmailMessage (From, To, Subject, Date; текст в UTF-8);
-  - [ ] результат (accepted / код ошибки) — в консоль.
-- [ ] `fetch_messages(host, port, user, password=None, limit=None, top_lines=None, delete=False) -> list`:
-  - [ ] poplib.POP3; USER/PASS по правилам шага 5;
-  - [ ] забор писем (RETR или TOP при top_lines);
-  - [ ] разбор: From, To, Subject, Date, размер, тело;
-  - [ ] при delete=True — DELE + QUIT.
-- [ ] `describe_message(msg) -> str` — компактное ASCII-представление письма для консоли.
+- [x] `send_message(host, port, sender, recipient, subject, body, user=None, password=None)`:
+  - [x] smtplib.SMTP; при заданных user/password — AUTH PLAIN, при отказе AUTH LOGIN;
+  - [x] письмо собирается email.message.EmailMessage (From, To, Subject, Date; текст в UTF-8);
+  - [x] результат (accepted / код ошибки) — в консоль.
+- [x] `fetch_messages(host, port, user, password=None, limit=None, top_lines=None, delete=False) -> list`:
+  - [x] poplib.POP3; USER/PASS по правилам шага 5;
+  - [x] забор писем (RETR или TOP при top_lines);
+  - [x] разбор: From, To, Subject, Date, размер, тело;
+  - [x] при delete=True — DELE + QUIT.
+- [x] `describe_message(msg) -> str` — компактное ASCII-представление письма для консоли.
 
 Тесты (tests/test_clients.py):
 
-- [ ] отправка без пароля на открытый сервер;
-- [ ] отправка с AUTH;
-- [ ] fetch возвращает отправленное письмо (заголовки и тело совпадают);
-- [ ] fetch с limit;
-- [ ] fetch с top_lines;
-- [ ] fetch с delete=True: повторный fetch пуст.
+- [x] отправка без пароля на открытый сервер;
+- [x] отправка с AUTH;
+- [x] fetch возвращает отправленное письмо (заголовки и тело совпадают);
+- [x] fetch с limit;
+- [x] fetch с top_lines;
+- [x] fetch с delete=True: повторный fetch пуст.
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 6: консольные клиенты».
 
@@ -384,6 +384,7 @@ P_Mail_Server_console/
 | 2026-12-04 | 3 | mail_server/storage.py: StorageError, MailStorage (mailbox_dir, save_message, list_messages, get_message, delete_messages), uid из наносекунд + счётчик, защита от path traversal; tests/test_storage.py (12 тестов) | python -m pytest — 49 тестов пройдено (1 smoke + 36 config + 12 storage) |
 | 2026-12-04 | 4 | mail_server/smtp_server.py: SMTPServer (start/stop, Controller aiosmtpd), SMTPHandler (authenticate через официальный authenticator API: AUTH PLAIN/LOGIN, 530/535), проверка RCPT — только локальные ящики, иначе 550, релей запрещён; копия письма в ящик каждого получателя; mail_server/console.py (минимальная версия по требованию шага 4: log/warn/err, строки [HH:MM:SS], только ASCII); tests/test_smtp.py (12 тестов: 8 сценариев + 4 дополнительных) | python -m pytest — 61 тест пройден (49 + 12 smtp) |
 | 2026-12-04 | 5 | mail_server/pop3_server.py: POP3Server (start/stop, asyncio.start_server в фоновом цикле), _POP3Session (AUTHORIZATION -> TRANSACTION -> UPDATE, CAPA/USER/PASS/STAT/LIST/UIDL/RETR/TOP/DELE/RSET/NOOP/QUIT, byte-stuffing точек, маскирование паролей в console.py); tests/test_pop3.py (17 тестов через poplib и сырой сокет) | python -m pytest — 78 тестов пройдено (61 + 17 pop3) |
+| 2026-12-05 | 6 | mail_server/clients.py: send_message (EmailMessage: From/To/Subject/Date, текст в UTF-8, сериализация policy.SMTP; AUTH PLAIN, при отказе AUTH LOGIN; sendmail; результат accepted/код ошибки в консоль), fetch_messages (poplib.POP3: USER/PASS, RETR/TOP, разбор From/To/Subject/Date/размер/тело, при delete=True — DELE + QUIT, класс FetchedMessage), describe_message (компактное ASCII-представление, экранирование не-ASCII); tests/test_clients.py (12 тестов: 6 сценариев шага + 6 дополнительных) | python -m pytest — 90 тестов пройдено (78 + 12 clients) |
 
 Новые записи добавляются после каждого завершённого шага.
 
