@@ -319,27 +319,27 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 6: консольные клиенты».
 
-### Шаг 7. Точка входа и консоль — mail_server/main.py, console.py, __main__.py — статус: НЕ НАЧАТ
+### Шаг 7. Точка входа и консоль — mail_server/main.py, console.py, __main__.py — статус: ВЫПОЛНЕН
 
 Цель: запуск `python -m mail_server` с подкомандами и чистым ASCII-выводом.
 
 Состав работ:
 
-- [ ] `console.py`: функции log / warn / err — строки вида `[HH:MM:SS] TEXT`; контроль: строка обязана быть ASCII.
-- [ ] `main.py` (argparse):
-  - [ ] подкоманда `serve` — запуск SMTP и POP3 вместе; строки вида `SMTP listening on 127.0.0.1:8025`; Ctrl+C (SIGINT) — корректная остановка;
-  - [ ] подкоманда `send` — аргументы: --config, --from, --to, --subject, --body, --host, --port, --user, --password;
-  - [ ] подкоманда `fetch` — аргументы: --config, --user, --password, --host, --port, --limit, --top, --delete, --list-only;
-  - [ ] `--config` по умолчанию config.json.
-- [ ] `__main__.py` — вызов main().
+- [x] `console.py`: функции log / warn / err — строки вида `[HH:MM:SS] TEXT`; контроль: строка обязана быть ASCII.
+- [x] `main.py` (argparse):
+  - [x] подкоманда `serve` — запуск SMTP и POP3 вместе; строки вида `SMTP listening on 127.0.0.1:8025`; Ctrl+C (SIGINT) — корректная остановка;
+  - [x] подкоманда `send` — аргументы: --config, --from, --to, --subject, --body, --host, --port, --user, --password;
+  - [x] подкоманда `fetch` — аргументы: --config, --user, --password, --host, --port, --limit, --top, --delete, --list-only;
+  - [x] `--config` по умолчанию config.json.
+- [x] `__main__.py` — вызов main().
 
 Тесты (tests/test_cli.py):
 
-- [ ] `python -m mail_server --help` — код выхода 0;
-- [ ] serve: в выводе есть SMTP listening и POP3 listening; SIGINT останавливает процесс;
-- [ ] send через CLI доставляет письмо (проверка по хранилищу);
-- [ ] fetch через CLI печатает письмо (Subject в выводе);
-- [ ] весь вывод serve/send/fetch — только ASCII (проверка bytes.isascii()).
+- [x] `python -m mail_server --help` — код выхода 0;
+- [x] serve: в выводе есть SMTP listening и POP3 listening; SIGINT останавливает процесс;
+- [x] send через CLI доставляет письмо (проверка по хранилищу);
+- [x] fetch через CLI печатает письмо (Subject в выводе);
+- [x] весь вывод serve/send/fetch — только ASCII (проверка bytes.isascii()).
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 7: точка входа и консоль».
 
@@ -385,6 +385,7 @@ P_Mail_Server_console/
 | 2026-12-04 | 4 | mail_server/smtp_server.py: SMTPServer (start/stop, Controller aiosmtpd), SMTPHandler (authenticate через официальный authenticator API: AUTH PLAIN/LOGIN, 530/535), проверка RCPT — только локальные ящики, иначе 550, релей запрещён; копия письма в ящик каждого получателя; mail_server/console.py (минимальная версия по требованию шага 4: log/warn/err, строки [HH:MM:SS], только ASCII); tests/test_smtp.py (12 тестов: 8 сценариев + 4 дополнительных) | python -m pytest — 61 тест пройден (49 + 12 smtp) |
 | 2026-12-04 | 5 | mail_server/pop3_server.py: POP3Server (start/stop, asyncio.start_server в фоновом цикле), _POP3Session (AUTHORIZATION -> TRANSACTION -> UPDATE, CAPA/USER/PASS/STAT/LIST/UIDL/RETR/TOP/DELE/RSET/NOOP/QUIT, byte-stuffing точек, маскирование паролей в console.py); tests/test_pop3.py (17 тестов через poplib и сырой сокет) | python -m pytest — 78 тестов пройдено (61 + 17 pop3) |
 | 2026-12-05 | 6 | mail_server/clients.py: send_message (EmailMessage: From/To/Subject/Date, текст в UTF-8, сериализация policy.SMTP; AUTH PLAIN, при отказе AUTH LOGIN; sendmail; результат accepted/код ошибки в консоль), fetch_messages (poplib.POP3: USER/PASS, RETR/TOP, разбор From/To/Subject/Date/размер/тело, при delete=True — DELE + QUIT, класс FetchedMessage), describe_message (компактное ASCII-представление, экранирование не-ASCII); tests/test_clients.py (12 тестов: 6 сценариев шага + 6 дополнительных) | python -m pytest — 90 тестов пройдено (78 + 12 clients) |
+| 2026-12-05 | 7 | mail_server/main.py (argparse: подкоманды serve/send/fetch; --config по умолчанию config.json; --host/--port по умолчанию из конфигурации, --limit/--top только неотрицательные; коды выхода: 0 успех, 1 ошибка выполнения, 2 ошибка конфигурации; serve: обработчики SIGINT/SIGTERM устанавливаются до старта серверов, оба сервера останавливаются в обратном порядке), mail_server/__main__.py (точка входа python -m mail_server), console.py финализирован (log/warn/err, строки [HH:MM:SS], экранирование не-ASCII через backslashreplace); tests/test_cli.py (17 тестов: 5 пунктов шага + 12 дополнительных: --help всех подкоманд, остановка по SIGTERM, отсутствие конфига у всех подкоманд с кодом 2, значение --config по умолчанию, --list-only, --delete, неверный POP3-пароль с кодом 1, пароли не попадают в вывод) | python -m pytest — 107 тестов пройдено (90 + 17 cli); коммит 76c0460 |
 
 Новые записи добавляются после каждого завершённого шага.
 
