@@ -1,34 +1,47 @@
 {
   "settings": {
     "smtp_host": "127.0.0.1",
-    "smtp_port": 8025,
+    "smtp_port": 8010,
     "pop3_host": "127.0.0.1",
-    "pop3_port": 8110,
+    "pop3_port": 8015,
     "smtp_auth_required": true,
     "pop3_auth_required": true,
     "storage_root": "mail_storage"
   },
   "mailboxes": [
-    {"login": "alice", "password": "secret-alice", "domain": "example.local"},
-    {"login": "bob",   "password": "",             "domain": "example.local"}
+    {
+      "login": "alice",
+      "password": "secret-alice",
+      "domain": "example.local"
+    },
+    {
+      "login": "bob",
+      "password": "",
+      "domain": "example.local"
+    },
+    {
+      "login": "root",
+      "password": "root",
+      "domain": "example.local"
+    }
   ],
   "webui": {
     "enabled": true,
     "host": "127.0.0.1",
-    "port": 8080,
+    "port": 8089,
     "admin_password": ""
   },
   "database": {
     "enabled": true,
-    "url": "mysql+mysqlconnector://<user>:<password>@MES1:3306/coordinator",
+    "url": "'mysql+mysqlconnector://xampp:43FPa!29S8HQeAW@MES1:3306/coordinator",
     "connect_timeout_seconds": 5,
     "write_interval_seconds": 1
   },
   "llm": {
-    "enabled": false,
-    "base_url": "http://127.0.0.1:11434/v1",
+    "enabled": true,
+    "base_url": "http://172.16.36.76:1234/v1",
     "api_key": "",
-    "model": "qwen2.5:7b",
+    "model": "gemma-4-12b-it-qat",
     "timeout_seconds": 60,
     "max_text_length": 4000
   },
