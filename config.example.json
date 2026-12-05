@@ -11,5 +11,30 @@
   "mailboxes": [
     {"login": "alice", "password": "secret-alice", "domain": "example.local"},
     {"login": "bob",   "password": "",             "domain": "example.local"}
-  ]
+  ],
+  "webui": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8080,
+    "admin_password": ""
+  },
+  "database": {
+    "enabled": true,
+    "url": "mysql+mysqlconnector://<user>:<password>@MES1:3306/coordinator",
+    "connect_timeout_seconds": 5,
+    "write_interval_seconds": 1
+  },
+  "llm": {
+    "enabled": false,
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "",
+    "model": "qwen2.5:7b",
+    "timeout_seconds": 60,
+    "max_text_length": 4000
+  },
+  "archive": {
+    "root": "archives",
+    "auto_daily_time": "03:00",
+    "retention_days": 90
+  }
 }
