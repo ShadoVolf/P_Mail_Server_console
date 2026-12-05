@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import socket
 import pytest
+from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
+from starlette.websockets import WebSocketDisconnect
 
 from mail_server.config import build_config, save_config_atomic
 from mail_server.db_log import DbLogger
@@ -50,8 +52,61 @@ async def test_server_start_stop_and_conflict(tmp_path):
             assert r_stop.status_code == 200
             assert r_stop.json()["smtp"]["running"] is False
 
-            logs = (await client.get("/api/logs")).json()
-            assert logs["total"] >= 2
+            logs = (await client.get("/api/logs?component=web&search=stopped")).json()
+            assert logs["total"] >= 1
+    finally:
+        if sup.state == "RUNNING":
+            sup.stop("web")
+        logger.shutdown()
+
+
+def test_busy_port_rolls_back_and_websocket_logs_stream(tmp_path):
+    smtp_port = _free_port()
+    pop3_port = _free_port()
+    cfg = build_config(
+        {
+            "settings": {"smtp_port": smtp_port, "pop3_port": pop3_port, "storage_root": str(tmp_path / "mail")},
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "webui": {"admin_password": "ws-secret"},
+            "database": {"enabled": True, "url": f"sqlite:///{tmp_path / 'ws.db'}"},
+        }
+    )
+    cfg_path = tmp_path / "config.json"
+    save_config_atomic(cfg_path, cfg)
+    storage = MailStorage(cfg.settings.storage_root)
+    logger = DbLogger(url=cfg.database.url, enabled=True, write_interval=0.1)
+    sup = ServerSupervisor(cfg, storage, logger=logger)
+    app = create_app(cfg_path, sup, storage, logger)
+    headers = {"X-Admin-Token": "ws-secret"}
+    try:
+        with TestClient(app) as client:
+            # Unauthorized WS is closed with 1008
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect("/ws/logs"):
+                    pass
+
+            # Occupy POP3 port to verify rollback on start failure (409)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+                blocker.bind(("127.0.0.1", pop3_port))
+                blocker.listen(1)
+                r_conflict = client.post("/api/server/start", headers=headers)
+                assert r_conflict.status_code == 409
+                assert sup.state == "STOPPED"
+
+            # Authorized WS receives snapshot and real-time events
+            with client.websocket_connect("/ws/logs?token=ws-secret") as ws:
+                snap = ws.receive_json()
+                assert snap["type"] == "snapshot"
+                assert client.post("/api/server/start", headers=headers).status_code == 200
+                events = []
+                for _ in range(5):
+                    msg = ws.receive_json()
+                    if msg.get("type") == "log":
+                        events.append(msg["record"]["event"])
+                        if "started" in events:
+                            break
+                assert "started" in events
+                assert client.post("/api/server/stop", headers=headers).status_code == 200
     finally:
         if sup.state == "RUNNING":
             sup.stop("web")

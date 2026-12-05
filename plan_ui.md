@@ -530,5 +530,6 @@ ORDER BY cnt DESC;
 | 2026-12-05 | 0 | Составлен план веб-интерфейса; plan_ui.md опубликован в новой ветке feature/web-ui | Файл доступен в ветке; план соответствует постановке задачи |
 | 2026-12-05 | 1-10 | Реализованы модули backend (config, console, db_log, supervisor, archiver, llm, webapp, main), тёмный UI static/, tools/create_tables.sql, README и тесты tests/test_webui_*.py | Синтаксис Python проверен (py_compile); требуется локальный запуск pytest |
 | 2026-12-05 | 1-10 | Ветка дополнена из архива реализации: static/app.js (Шаг 9), README.md — раздел «Веб-интерфейс» (Шаг 10), plan_ui.md — отметки шагов; main.py и .gitignore оставлены в исправленной версии c6ae622 | Локальная проверка: pytest — 126 passed (112 исходных + 14 webui); живой прогон serve с webui (sqlite) — 16/16: health, статика, start/stop, ящики, журнал, SIGTERM; падений нет |
+| 2026-12-05 | 9-10 | Дописаны сквозные, модульные и UI-тесты (WebSocket /ws/logs, mock LLM HTTP, busy-port rollback, retention ZIP, static UI JS/DOM, React UI E2E); исправлен call_soon_threadsafe в LlmWorker.enqueue | npm test (12/12 passed: 9 unit + 1 full-stack E2E + 2 UI/static DOM); py_compile (mail_server/*.py, tests/*.py) OK |
 
 Новые записи добавляются после каждого завершённого шага.

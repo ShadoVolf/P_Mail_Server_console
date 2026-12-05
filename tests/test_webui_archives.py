@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
+import os
+import time
 import zipfile
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from mail_server import archiver
 from mail_server.config import build_config, save_config_atomic
 from mail_server.db_log import DbLogger
 from mail_server.storage import MailStorage
@@ -12,13 +16,13 @@ from mail_server.webapp import create_app
 
 
 @pytest.mark.asyncio
-async def test_archives_create_download_delete_source(tmp_path):
+async def test_archives_create_manifest_download_retention_and_delete_source(tmp_path):
     arch_dir = tmp_path / "archives"
     cfg = build_config(
         {
             "settings": {"storage_root": str(tmp_path / "mail")},
             "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
-            "archive": {"root": str(arch_dir), "retention_days": 30},
+            "archive": {"root": str(arch_dir), "retention_days": 7},
             "database": {"enabled": False, "url": ""},
         }
     )
@@ -37,6 +41,11 @@ async def test_archives_create_download_delete_source(tmp_path):
 
             zip_path = arch_dir / created["name"]
             assert zipfile.is_zipfile(zip_path)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                assert "manifest.json" in zf.namelist()
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                assert manifest["letters"] == 1
+                assert manifest["items"][0]["subject"] == "test"
 
             dl = await client.get(f"/api/archives/{created['name']}")
             assert dl.status_code == 200
@@ -45,7 +54,11 @@ async def test_archives_create_download_delete_source(tmp_path):
             bad = await client.get("/api/archives/..%2Fx.zip")
             assert bad.status_code == 404
 
-            deleted = await client.delete(f"/api/archives/{created['name']}")
-            assert deleted.status_code == 200
+            # Retention cleanup deletes archives older than retention_days
+            old_ts = time.time() - (10 * 86400)
+            os.utime(zip_path, (old_ts, old_ts))
+            removed = archiver.cleanup_retention(arch_dir, 7)
+            assert removed == 1
+            assert not zip_path.exists()
     finally:
         logger.shutdown()

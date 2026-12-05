@@ -18,11 +18,6 @@
       "login": "bob",
       "password": "",
       "domain": "example.local"
-    },
-    {
-      "login": "root",
-      "password": "root",
-      "domain": "example.local"
     }
   ],
   "webui": {
@@ -33,7 +28,7 @@
   },
   "database": {
     "enabled": true,
-    "url": "'mysql+mysqlconnector://xampp:43FPa!29S8HQeAW@MES1:3306/coordinator",
+    "url": "mysql+mysqlconnector://xampp:43FPa!29S8HQeAW@MES1:3306/coordinator",
     "connect_timeout_seconds": 5,
     "write_interval_seconds": 1
   },

@@ -138,18 +138,20 @@ class LlmWorker:
         self.storage = storage
         self.logger = logger
         self.queue: asyncio.Queue[tuple[int, str, bytes]] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         if not self.settings.enabled:
             return
+        self._loop = loop
         self.queue = asyncio.Queue()
         self._task = loop.create_task(self._run())
 
     def enqueue(self, uid: int, mailbox: str, raw: bytes) -> None:
-        if not self.settings.enabled or self.queue is None:
+        if not self.settings.enabled or self.queue is None or self._loop is None:
             return
-        self.queue.put_nowait((uid, mailbox, raw))
+        self._loop.call_soon_threadsafe(self.queue.put_nowait, (uid, mailbox, raw))
 
     async def _run(self) -> None:
         assert self.queue is not None
