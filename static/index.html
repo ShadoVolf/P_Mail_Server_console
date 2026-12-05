@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>P Mail Server Console</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <a href="#/status" class="brand-link">P Mail Server</a>
+      </div>
+      <nav class="nav" id="nav-links">
+        <a href="#/status" data-route="status" class="nav-item active">Статус</a>
+        <a href="#/mailboxes" data-route="mailboxes" class="nav-item">Ящики</a>
+        <a href="#/archives" data-route="archives" class="nav-item">Архивы</a>
+        <a href="#/logs" data-route="logs" class="nav-item">Журнал</a>
+        <a href="#/llm" data-route="llm" class="nav-item">LLM-аналитика</a>
+        <a href="#/settings" data-route="settings" class="nav-item">Настройки</a>
+      </nav>
+      <div class="sidebar-footer">
+        <button type="button" id="btn-token-modal" class="btn btn-ghost btn-full">Токен администратора</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="breadcrumbs">
+          <span class="muted">Консоль</span>
+          <span class="sep">/</span>
+          <h1 id="page-title">Статус</h1>
+        </div>
+        <div class="topbar-action">
+          <button type="button" id="btn-global-power" class="btn btn-primary">Запустить сервер</button>
+        </div>
+      </header>
+
+      <main class="content" id="view-root"></main>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+  <div class="modal-backdrop hidden" id="modal-root"></div>
+
+  <script src="/static/ws.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
