@@ -1,10 +1,13 @@
-"""Console output (step 4; completed in step 7): one format, ASCII only.
+"""Console output (steps 4 and 7): one format, ASCII only.
 
-Every line the server prints goes through this module. A line has
-the form ``[HH:MM:SS] TEXT`` where TEXT is guaranteed to be ASCII:
-any non-ASCII character is escaped with ``backslashreplace``, so a
-subject or an address in a national alphabet never breaks the
-console output requirement of the project (ASCII only, no emoji).
+Every line the program prints -- server, client or CLI -- goes
+through this module. A line has the form ``[HH:MM:SS] TEXT``
+(warnings and errors carry the extra ``WARN`` / ``ERROR`` tags)
+where TEXT is guaranteed to be ASCII: any non-ASCII character is
+escaped with ``backslashreplace``, so a subject or an address in a
+national alphabet never breaks the console output requirement of
+the project (ASCII only, no emoji). Passwords are never passed to
+this module by the callers.
 """
 
 from __future__ import annotations
