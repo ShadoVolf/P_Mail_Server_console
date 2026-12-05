@@ -1,2 +1,7 @@
 # Runtime dependencies of the mail server.
 aiosmtpd==1.4.6
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+sqlalchemy>=2.0.35
+mysql-connector-python>=9.0.0
+httpx>=0.27.0
