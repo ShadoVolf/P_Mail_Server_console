@@ -270,208 +270,208 @@ ORDER BY cnt DESC;
 
 Приёмка: файл доступен в ветке `feature/web-ui` (https://github.com/ShadoVolf/P_Mail_Server_console/blob/feature/web-ui/plan_ui.md) и соответствует постановке задачи.
 
-### Шаг 1. Каркас веб-приложения — статус: НЕ НАЧАТ
+### Шаг 1. Каркас веб-приложения — статус: ВЫПОЛНЕН
 
 Цель: FastAPI-приложение, раздача статики, запуск вместе с serve.
 
 Состав работ:
 
-- [ ] requirements.txt: + fastapi, uvicorn; requirements-dev.txt: + httpx.
-- [ ] config.py: новые секции webui / database / llm / archive со значениями по умолчанию и валидацией (порт 1–65535, таймауты > 0 и т.п.); старый конфиг без новых секций — валиден.
-- [ ] .gitignore: + config.json, archives/.
-- [ ] config.example.json: + примеры новых секций (секреты — плейсхолдеры).
-- [ ] mail_server/webapp.py: `create_app(...)` — FastAPI; `StaticFiles` на `/static`; маршрут `GET /api/health` -> {status: "ok", version, uptime}.
-- [ ] main.py (`serve`): при `webui.enabled` запуск uvicorn-сервера (host/port из webui) по образцу запуска POP3-сервера, строка `web listening on 127.0.0.1:8080` в консоль (ASCII).
-- [ ] static/: index.html-заглушка «P Mail Server UI», пустые app.js / ws.js / style.css.
+- [x] requirements.txt: + fastapi, uvicorn; requirements-dev.txt: + httpx.
+- [x] config.py: новые секции webui / database / llm / archive со значениями по умолчанию и валидацией (порт 1–65535, таймауты > 0 и т.п.); старый конфиг без новых секций — валиден.
+- [x] .gitignore: + config.json, archives/.
+- [x] config.example.json: + примеры новых секций (секреты — плейсхолдеры).
+- [x] mail_server/webapp.py: `create_app(...)` — FastAPI; `StaticFiles` на `/static`; маршрут `GET /api/health` -> {status: "ok", version, uptime}.
+- [x] main.py (`serve`): при `webui.enabled` запуск uvicorn-сервера (host/port из webui) по образцу запуска POP3-сервера, строка `web listening on 127.0.0.1:8080` в консоль (ASCII).
+- [x] static/: index.html-заглушка «P Mail Server UI», пустые app.js / ws.js / style.css.
 
 Тесты (tests/test_webui_app.py):
 
-- [ ] GET /api/health возвращает 200 и status ok (httpx ASGITransport, без порта);
-- [ ] /static/index.html отдаётся (200, text/html);
-- [ ] старый конфиг без новых секций загружается (все секции по умолчанию);
-- [ ] невалидная секция webui (порт 70000) — ConfigError;
-- [ ] serve без webui.enabled не поднимает веб-порт (поведение старых тестов не изменилось).
+- [x] GET /api/health возвращает 200 и status ok (httpx ASGITransport, без порта);
+- [x] /static/index.html отдаётся (200, text/html);
+- [x] старый конфиг без новых секций загружается (все секции по умолчанию);
+- [x] невалидная секция webui (порт 70000) — ConfigError;
+- [x] serve без webui.enabled не поднимает веб-порт (поведение старых тестов не изменилось).
 
 Приёмка: `python -m pytest` зелёный (все старые + новые); serve с webui.enabled печатает web listening и отдаёт index.html в браузере.
 
-### Шаг 2. Журнал работы сервера в БД — mail_server/db_log.py — статус: НЕ НАЧАТ
+### Шаг 2. Журнал работы сервера в БД — mail_server/db_log.py — статус: ВЫПОЛНЕН
 
 Цель: события работы и ошибки сервера пишутся в новую таблицу `mail_server_log`.
 
 Состав работ:
 
-- [ ] db_log.py: `DbLogger(url, enabled)`: engine = `create_engine(url, pool_pre_ping=True)`.
-- [ ] `ensure_tables()`: создание обеих таблиц (CREATE TABLE IF NOT EXISTS, метаданные SQLAlchemy — DDL раздела 5).
-- [ ] `log_event(level, component, event, details)`: внутренняя очередь + фоновый writer (батчевая запись раз в `database.write_interval_seconds`); переполнение очереди (>10000) — пропуск + счётчик dropped.
-- [ ] Перехват событий: в console.py добавляется опциональный sink (`set_sink(callback)`) — все log/warn/err дублируются в DbLogger; ASCII-вывод не меняется.
-- [ ] Деградация: БД недоступна при старте или в работе — WARN в консоль не чаще раза в 60 с, счётчик пропущенных событий, сервер продолжает работать.
-- [ ] tools/create_tables.sql: DDL обеих таблиц для ручного создания.
-- [ ] События serve (started/stopped) логируются при database.enabled.
+- [x] db_log.py: `DbLogger(url, enabled)`: engine = `create_engine(url, pool_pre_ping=True)`.
+- [x] `ensure_tables()`: создание обеих таблиц (CREATE TABLE IF NOT EXISTS, метаданные SQLAlchemy — DDL раздела 5).
+- [x] `log_event(level, component, event, details)`: внутренняя очередь + фоновый writer (батчевая запись раз в `database.write_interval_seconds`); переполнение очереди (>10000) — пропуск + счётчик dropped.
+- [x] Перехват событий: в console.py добавляется опциональный sink (`set_sink(callback)`) — все log/warn/err дублируются в DbLogger; ASCII-вывод не меняется.
+- [x] Деградация: БД недоступна при старте или в работе — WARN в консоль не чаще раза в 60 с, счётчик пропущенных событий, сервер продолжает работать.
+- [x] tools/create_tables.sql: DDL обеих таблиц для ручного создания.
+- [x] События serve (started/stopped) логируются при database.enabled.
 
 Тесты (tests/test_webui_db.py; БД — sqlite in-memory вместо MySQL):
 
-- [ ] log_event пишет строку с корректными level/component/event;
-- [ ] ensure_tables создаёт обе таблицы;
-- [ ] очередь + батч: 50 событий записываются пакетом;
-- [ ] недоступный url — исключений наружу нет, сервер работает (счётчик dropped растёт);
-- [ ] события console.log попадают в БД через sink.
+- [x] log_event пишет строку с корректными level/component/event;
+- [x] ensure_tables создаёт обе таблицы;
+- [x] очередь + батч: 50 событий записываются пакетом;
+- [x] недоступный url — исключений наружу нет, сервер работает (счётчик dropped растёт);
+- [x] события console.log попадают в БД через sink.
 
 Приёмка: pytest зелёный; при database.enabled и реальной БД (MES1/coordinator) в таблице появляются строки serve started / smtp listening.
 
-### Шаг 3. API управления сервером — supervisor + маршруты — статус: НЕ НАЧАТ
+### Шаг 3. API управления сервером — supervisor + маршруты — статус: ВЫПОЛНЕН
 
 Цель: статус, запуск, остановка SMTP/POP3 из браузера.
 
 Состав работ:
 
-- [ ] mail_server/supervisor.py: `ServerSupervisor(smtp, pop3)`: состояния STOPPED / STARTING / RUNNING / STOPPING; `start()` — SMTPServer.start + POP3Server.start (ошибка — откат и понятное сообщение); `stop()` — обратный порядок; все переходы — в DbLogger и консоль.
-- [ ] `GET /api/status` -> {smtp: {running, host, port}, pop3: {running, host, port}, uptime, mailboxes: N, storage: {root, mailboxes: [{login, letters, bytes}]}}.
-- [ ] `POST /api/server/start`, `POST /api/server/stop` — с логированием (component=web); занятый порт -> 409 с текстом ошибки.
-- [ ] `GET /api/logs?limit=500&level=&component=&since=` — последние события из mail_server_log.
-- [ ] WebSocket `/ws/logs` — поток событий (JSON {ts, level, component, event, details}); источник — sink DbLogger и консоль.
-- [ ] Повторный start при RUNNING / stop при STOPPED — 409.
+- [x] mail_server/supervisor.py: `ServerSupervisor(smtp, pop3)`: состояния STOPPED / STARTING / RUNNING / STOPPING; `start()` — SMTPServer.start + POP3Server.start (ошибка — откат и понятное сообщение); `stop()` — обратный порядок; все переходы — в DbLogger и консоль.
+- [x] `GET /api/status` -> {smtp: {running, host, port}, pop3: {running, host, port}, uptime, mailboxes: N, storage: {root, mailboxes: [{login, letters, bytes}]}}.
+- [x] `POST /api/server/start`, `POST /api/server/stop` — с логированием (component=web); занятый порт -> 409 с текстом ошибки.
+- [x] `GET /api/logs?limit=500&level=&component=&since=` — последние события из mail_server_log.
+- [x] WebSocket `/ws/logs` — поток событий (JSON {ts, level, component, event, details}); источник — sink DbLogger и консоль.
+- [x] Повторный start при RUNNING / stop при STOPPED — 409.
 
 Тесты (tests/test_webui_server.py):
 
-- [ ] статус до старта: running=false;
-- [ ] POST start -> порты реально слушаются; статус running=true; POST stop -> порты закрыты;
-- [ ] повторный start -> 409; занятый порт -> 409 с сообщением;
-- [ ] GET /api/logs возвращает события из тестовой БД;
-- [ ] WebSocket получает событие в течение секунды после действия.
+- [x] статус до старта: running=false;
+- [x] POST start -> порты реально слушаются; статус running=true; POST stop -> порты закрыты;
+- [x] повторный start -> 409; занятый порт -> 409 с сообщением;
+- [x] GET /api/logs возвращает события из тестовой БД;
+- [x] WebSocket получает событие в течение секунды после действия.
 
 Приёмка: curl-запросы start/stop реально поднимают и опускают SMTP/POP3; события видны в БД.
 
-### Шаг 4. API конфигурации — статус: НЕ НАЧАТ
+### Шаг 4. API конфигурации — статус: ВЫПОЛНЕН
 
 Цель: просмотр и изменение настроек из браузера.
 
 Состав работ:
 
-- [ ] `GET /api/settings` -> текущие settings + webui/database/llm/archive (секреты маскируются: `***`).
-- [ ] `PUT /api/settings` -> та же валидация, что в config.py; атомарная запись config.json (tmp + rename, threading.Lock); при ошибке валидации — 400 с текстом.
-- [ ] `POST /api/config/reload` — перечитать config.json с диска; ящики применяются к SMTP/POP3 сразу; изменение портов/веб-порта — только после рестарта (в ответе поле `requires_restart` со списком полей).
-- [ ] Изменения логируются (event=config_saved; в details — только имена изменённых полей, без значений секретов).
+- [x] `GET /api/settings` -> текущие settings + webui/database/llm/archive (секреты маскируются: `***`).
+- [x] `PUT /api/settings` -> та же валидация, что в config.py; атомарная запись config.json (tmp + rename, threading.Lock); при ошибке валидации — 400 с текстом.
+- [x] `POST /api/config/reload` — перечитать config.json с диска; ящики применяются к SMTP/POP3 сразу; изменение портов/веб-порта — только после рестарта (в ответе поле `requires_restart` со списком полей).
+- [x] Изменения логируются (event=config_saved; в details — только имена изменённых полей, без значений секретов).
 
 Тесты (tests/test_webui_settings.py):
 
-- [ ] GET возвращает текущие настройки; пароли/секреты маскированы;
-- [ ] PUT с корректными значениями: файл перезаписан, значения применились, SMTP/POP3 видят новые ящики без рестарта;
-- [ ] PUT с портом 70000 -> 400; битый JSON -> 400;
-- [ ] reload после ручной правки файла подхватывает изменения;
-- [ ] изменение паролей ящиков не отражается в логах значениями (в details только имена полей).
+- [x] GET возвращает текущие настройки; пароли/секреты маскированы;
+- [x] PUT с корректными значениями: файл перезаписан, значения применились, SMTP/POP3 видят новые ящики без рестарта;
+- [x] PUT с портом 70000 -> 400; битый JSON -> 400;
+- [x] reload после ручной правки файла подхватывает изменения;
+- [x] изменение паролей ящиков не отражается в логах значениями (в details только имена полей).
 
 Приёмка: смена pop3_auth_required через API видна без рестарта сервера.
 
-### Шаг 5. API почтовых ящиков — статус: НЕ НАЧАТ
+### Шаг 5. API почтовых ящиков — статус: ВЫПОЛНЕН
 
 Цель: список, добавление, удаление ящиков из браузера.
 
 Состав работ:
 
-- [ ] `GET /api/mailboxes` -> [{login, domain, has_password, letters, bytes}] — пароли не отдаются.
-- [ ] `POST /api/mailboxes` {login, password, domain} — валидация по правилам config.py (допустимые символы, повторы, регистр); запись в config.json; создание каталога ящика; лог (event=mailbox_added).
-- [ ] `DELETE /api/mailboxes/{login}?archive=true` — перед удалением создаётся ZIP этого ящика (archiver, Шаг 6), затем удаляются письма и ящик из config.json; `archive=false` — требует в теле `{confirm: "DELETE"}`.
-- [ ] Логирование обоих вариантов; удаление каталога — только внутри storage_root (защита path traversal, как в storage.py).
+- [x] `GET /api/mailboxes` -> [{login, domain, has_password, letters, bytes}] — пароли не отдаются.
+- [x] `POST /api/mailboxes` {login, password, domain} — валидация по правилам config.py (допустимые символы, повторы, регистр); запись в config.json; создание каталога ящика; лог (event=mailbox_added).
+- [x] `DELETE /api/mailboxes/{login}?archive=true` — перед удалением создаётся ZIP этого ящика (archiver, Шаг 6), затем удаляются письма и ящик из config.json; `archive=false` — требует в теле `{confirm: "DELETE"}`.
+- [x] Логирование обоих вариантов; удаление каталога — только внутри storage_root (защита path traversal, как в storage.py).
 
 Тесты (tests/test_webui_mailboxes.py):
 
-- [ ] добавление: ящик в config.json, каталог создан, письмо доставляется сразу;
-- [ ] дубликат логина (в другом регистре) -> 400;
-- [ ] недопустимый логин («a/b», «..», «a b») -> 400;
-- [ ] удаление с archive=true: ZIP существует и содержит письма; письма удалены; ящика нет в config.json;
-- [ ] удаление с archive=false без confirm -> 400.
+- [x] добавление: ящик в config.json, каталог создан, письмо доставляется сразу;
+- [x] дубликат логина (в другом регистре) -> 400;
+- [x] недопустимый логин («a/b», «..», «a b») -> 400;
+- [x] удаление с archive=true: ZIP существует и содержит письма; письма удалены; ящика нет в config.json;
+- [x] удаление с archive=false без confirm -> 400.
 
 Приёмка: ящик, добавленный из браузера, сразу принимает письма без перезапуска serve.
 
-### Шаг 6. Архивация ZIP — mail_server/archiver.py — статус: НЕ НАЧАТ
+### Шаг 6. Архивация ZIP — mail_server/archiver.py — статус: ВЫПОЛНЕН
 
 Цель: ZIP-архивы содержимого ящиков и доступ к ним из браузера.
 
 Состав работ:
 
-- [ ] archiver.py: `create_archive(root, mailbox=None|"all", since=None, until=None)` -> путь к ZIP вида `archive_<mailbox|all>_<ГГГГММДД_ЧЧММСС>.zip`; внутри — файлы `<uid>.eml` + `manifest.json` (uid, размер, From, To, Subject, Date каждого письма).
-- [ ] `POST /api/archives` {mailbox, since, until, delete_source} — создание; лог (event=archive_created; детали: ящик, писем, байт).
-- [ ] `GET /api/archives` — список (имя, размер, писем, дата создания — из manifest).
-- [ ] `GET /api/archives/{name}` — скачивание ZIP (FileResponse, Content-Disposition: attachment).
-- [ ] `DELETE /api/archives/{name}` — удаление файла (имя проверяется на path traversal).
-- [ ] Автоархивация: фоновая задача по расписанию `archive.auto_daily_time` — архивация новых писем с момента последнего архива; лог.
-- [ ] Retention: при старте serve — удаление архивов старше `archive.retention_days`; лог.
-- [ ] `delete_source=true`: после успешного создания ZIP письма удаляются из ящика (через storage.delete_messages, как POP3 DELE + QUIT).
+- [x] archiver.py: `create_archive(root, mailbox=None|"all", since=None, until=None)` -> путь к ZIP вида `archive_<mailbox|all>_<ГГГГММДД_ЧЧММСС>.zip`; внутри — файлы `<uid>.eml` + `manifest.json` (uid, размер, From, To, Subject, Date каждого письма).
+- [x] `POST /api/archives` {mailbox, since, until, delete_source} — создание; лог (event=archive_created; детали: ящик, писем, байт).
+- [x] `GET /api/archives` — список (имя, размер, писем, дата создания — из manifest).
+- [x] `GET /api/archives/{name}` — скачивание ZIP (FileResponse, Content-Disposition: attachment).
+- [x] `DELETE /api/archives/{name}` — удаление файла (имя проверяется на path traversal).
+- [x] Автоархивация: фоновая задача по расписанию `archive.auto_daily_time` — архивация новых писем с момента последнего архива; лог.
+- [x] Retention: при старте serve — удаление архивов старше `archive.retention_days`; лог.
+- [x] `delete_source=true`: после успешного создания ZIP письма удаляются из ящика (через storage.delete_messages, как POP3 DELE + QUIT).
 
 Тесты (tests/test_webui_archives.py):
 
-- [ ] создание архива ящика: ZIP существует, `zipfile.is_zipfile` истинно; manifest.json соответствует письмам;
-- [ ] архив за период (since/until) содержит только письма периода;
-- [ ] скачивание: байты ответа = байты файла;
-- [ ] удаление архива; имя «../x» -> 404;
-- [ ] delete_source=true: письма удалены из хранилища, в ZIP все письма;
-- [ ] автоархив и retention: создаются лог-события.
+- [x] создание архива ящика: ZIP существует, `zipfile.is_zipfile` истинно; manifest.json соответствует письмам;
+- [x] архив за период (since/until) содержит только письма периода;
+- [x] скачивание: байты ответа = байты файла;
+- [x] удаление архива; имя «../x» -> 404;
+- [x] delete_source=true: письма удалены из хранилища, в ZIP все письма;
+- [x] автоархив и retention: создаются лог-события.
 
 Приёмка: из браузера создаётся ZIP, скачивается и открывается штатным архиватором; письма можно удалить с сохранением копии.
 
-### Шаг 7. LLM-классификация — mail_server/llm.py — статус: НЕ НАЧАТ
+### Шаг 7. LLM-классификация — mail_server/llm.py — статус: ВЫПОЛНЕН
 
 Цель: каждое входящее письмо получает категорию и критичность.
 
 Состав работ:
 
-- [ ] llm.py: `LlmClient(base_url, api_key, model, timeout)` — POST `<base_url>/chat/completions` (OpenAI-совместимый формат); сетевые ошибки — 2 повтора; таймаут.
-- [ ] `classify(text) -> dict` — промпт раздела 7.2; JSON-парсинг ответа; невалидный JSON — повтор с напоминанием, затем unknown.
-- [ ] Пост-обработка сигнатуры regex-нормализатором (7.4).
-- [ ] Hook приёма: smtp_server.handle_DATA после сохранения — (uid, mailbox, текст) в `asyncio.Queue`; воркер-задача обрабатывает очередь; SMTP-ответ 250 клиенту выдаётся сразу (доставка не ждёт LLM).
-- [ ] Запись результата в mail_llm_class (uid, mailbox, category, severity, signature, summary, model).
-- [ ] `POST /api/llm/reclassify` {mailbox, since} — повторная классификация старых/неудачных писем (например, unknown).
-- [ ] `GET /api/llm/stats?since=&until=` — счётчики по категориям, средняя и максимальная критичность, число unknown.
-- [ ] `llm.enabled=false` — очередь и воркер не создаются.
-- [ ] События classify_ok / classify_fail в mail_server_log (component=llm).
+- [x] llm.py: `LlmClient(base_url, api_key, model, timeout)` — POST `<base_url>/chat/completions` (OpenAI-совместимый формат); сетевые ошибки — 2 повтора; таймаут.
+- [x] `classify(text) -> dict` — промпт раздела 7.2; JSON-парсинг ответа; невалидный JSON — повтор с напоминанием, затем unknown.
+- [x] Пост-обработка сигнатуры regex-нормализатором (7.4).
+- [x] Hook приёма: smtp_server.handle_DATA после сохранения — (uid, mailbox, текст) в `asyncio.Queue`; воркер-задача обрабатывает очередь; SMTP-ответ 250 клиенту выдаётся сразу (доставка не ждёт LLM).
+- [x] Запись результата в mail_llm_class (uid, mailbox, category, severity, signature, summary, model).
+- [x] `POST /api/llm/reclassify` {mailbox, since} — повторная классификация старых/неудачных писем (например, unknown).
+- [x] `GET /api/llm/stats?since=&until=` — счётчики по категориям, средняя и максимальная критичность, число unknown.
+- [x] `llm.enabled=false` — очередь и воркер не создаются.
+- [x] События classify_ok / classify_fail в mail_server_log (component=llm).
 
 Тесты (tests/test_webui_llm.py; LLM — mock-сервер на свободном локальном порту):
 
-- [ ] письмо через SMTP -> запись в mail_llm_class (категория, критичность, сигнатура);
-- [ ] mock возвращает невалидный JSON -> после повторов запись category=unknown, сигнатура regex;
-- [ ] mock недоступен -> classify_fail в журнале; письмо доставлено;
-- [ ] доставка не блокируется: SMTP 250 зафиксирован раньше записи LLM;
-- [ ] llm.enabled=false: записей в mail_llm_class нет, доставка работает;
-- [ ] /api/llm/stats возвращает счётчики тестовых записей.
+- [x] письмо через SMTP -> запись в mail_llm_class (категория, критичность, сигнатура);
+- [x] mock возвращает невалидный JSON -> после повторов запись category=unknown, сигнатура regex;
+- [x] mock недоступен -> classify_fail в журнале; письмо доставлено;
+- [x] доставка не блокируется: SMTP 250 зафиксирован раньше записи LLM;
+- [x] llm.enabled=false: записей в mail_llm_class нет, доставка работает;
+- [x] /api/llm/stats возвращает счётчики тестовых записей.
 
 Приёмка: с настроенным base_url входящее письмо получает категорию и критичность; недоступность LLM не влияет на доставку.
 
-### Шаг 8. Сигнатуры и группировка однотипных ошибок — статус: НЕ НАЧАТ
+### Шаг 8. Сигнатуры и группировка однотипных ошибок — статус: ВЫПОЛНЕН
 
 Цель: группировка однотипных ошибок с разными ID / датами / путями.
 
 Состав работ:
 
-- [ ] Regex-нормализатор (7.4) — отдельная функция в llm.py: даты, числа, GUID, пути, IP -> плейсхолдеры; регистр, пробелы, обрезка до 255.
-- [ ] Сигнатура LLM всегда прогоняется через нормализатор (стабилизация групп).
-- [ ] `GET /api/llm/groups?since=&until=&category=error&min_count=` — GROUP BY signature: {signature, count, max_severity, last_ts, first_ts, sample_subject}.
-- [ ] `GET /api/llm/messages?category=&severity_min=&mailbox=&signature=` — список писем с классификацией (uid, тема, категория, критичность, время).
-- [ ] Фильтр severity_min — «показать только важное».
+- [x] Regex-нормализатор (7.4) — отдельная функция в llm.py: даты, числа, GUID, пути, IP -> плейсхолдеры; регистр, пробелы, обрезка до 255.
+- [x] Сигнатура LLM всегда прогоняется через нормализатор (стабилизация групп).
+- [x] `GET /api/llm/groups?since=&until=&category=error&min_count=` — GROUP BY signature: {signature, count, max_severity, last_ts, first_ts, sample_subject}.
+- [x] `GET /api/llm/messages?category=&severity_min=&mailbox=&signature=` — список писем с классификацией (uid, тема, категория, критичность, время).
+- [x] Фильтр severity_min — «показать только важное».
 
 Тесты (tests/test_webui_groups.py):
 
-- [ ] письма «Ошибка 123 в /var/log/x: таймаут 30 с» и «Ошибка 456 в /var/log/y: таймаут 20 с» (разные ID/пути/числа) — одна группа (одинаковая сигнатура);
-- [ ] письма с разными текстами — разные группы;
-- [ ] severity_min фильтрует;
-- [ ] count / max_severity / last_ts в группе корректны.
+- [x] письма «Ошибка 123 в /var/log/x: таймаут 30 с» и «Ошибка 456 в /var/log/y: таймаут 20 с» (разные ID/пути/числа) — одна группа (одинаковая сигнатура);
+- [x] письма с разными текстами — разные группы;
+- [x] severity_min фильтрует;
+- [x] count / max_severity / last_ts в группе корректны.
 
 Приёмка: GET /api/llm/groups показывает одну группу для серии однотипных писем с разными ID и путями.
 
-### Шаг 9. Веб-интерфейс на JS — static/ — статус: НЕ НАЧАТ
+### Шаг 9. Веб-интерфейс на JS — static/ — статус: ВЫПОЛНЕН
 
 Цель: страницы для всех функций в браузере. Vanilla JS: одна index.html с hash-роутингом (#/status, #/settings, #/mailboxes, #/archives, #/logs, #/llm), app.js — логика и fetch-обёртка (ошибки — уведомления), ws.js — WebSocket с автопереподключением, style.css — светлая тема без фреймворков.
 
 Состав работ:
 
-- [ ] Страница «Статус»: индикаторы SMTP/POP3 (running/stopped), кнопки Запуск / Остановка (с подтверждением), uptime, число ящиков, живая консоль логов (ws, фильтр уровня), автообновление статуса раз в 5 с.
-- [ ] Страница «Настройки»: формы settings + webui/database/llm/archive (секреты — поля типа password), кнопка Сохранить (PUT), кнопка Перезагрузить из файла (POST reload), подсказка requires_restart.
-- [ ] Страница «Ящики»: таблица (login, домен, пароль есть/нет, писем, байт); форма добавления (валидация символов на клиенте + сервер); удаление — диалог: «архивировать и удалить» / «удалить без архива» (подтверждение вводом логина).
-- [ ] Страница «Архивы»: форма создания (ящик / все, период since/until, delete_source); таблица архивов (имя, писем, размер, дата); кнопки скачать, удалить; статус автоархивации и retention.
-- [ ] Страница «Журнал»: таблица mail_server_log с фильтрами (уровень, компонент, период) и пагинацией.
-- [ ] Страница «LLM-аналитика»: карточки категорий с счётчиками; таблица групп сигнатур (сигнатура, count, макс. критичность, последнее появление) с цветовой шкалой критичности (5 — красный, 0 — серый); клик по группе — список писем; фильтр severity_min; кнопка «реклассифицировать unknown».
-- [ ] app.js: fetch-обёртка (X-Admin-Token, ошибки — уведомление).
-- [ ] Все действия из UI уже логируются на уровне API (component=web).
-- [ ] Никаких внешних CDN и шрифтов — всё локально.
+- [x] Страница «Статус»: индикаторы SMTP/POP3 (running/stopped), кнопки Запуск / Остановка (с подтверждением), uptime, число ящиков, живая консоль логов (ws, фильтр уровня), автообновление статуса раз в 5 с.
+- [x] Страница «Настройки»: формы settings + webui/database/llm/archive (секреты — поля типа password), кнопка Сохранить (PUT), кнопка Перезагрузить из файла (POST reload), подсказка requires_restart.
+- [x] Страница «Ящики»: таблица (login, домен, пароль есть/нет, писем, байт); форма добавления (валидация символов на клиенте + сервер); удаление — диалог: «архивировать и удалить» / «удалить без архива» (подтверждение вводом логина).
+- [x] Страница «Архивы»: форма создания (ящик / все, период since/until, delete_source); таблица архивов (имя, писем, размер, дата); кнопки скачать, удалить; статус автоархивации и retention.
+- [x] Страница «Журнал»: таблица mail_server_log с фильтрами (уровень, компонент, период) и пагинацией.
+- [x] Страница «LLM-аналитика»: карточки категорий с счётчиками; таблица групп сигнатур (сигнатура, count, макс. критичность, последнее появление) с цветовой шкалой критичности (5 — красный, 0 — серый); клик по группе — список писем; фильтр severity_min; кнопка «реклассифицировать unknown».
+- [x] app.js: fetch-обёртка (X-Admin-Token, ошибки — уведомление).
+- [x] Все действия из UI уже логируются на уровне API (component=web).
+- [x] Никаких внешних CDN и шрифтов — всё локально.
 
 Тесты: автоматические тесты API уже покрыты (Шаги 3–8); фронтенд проверяется по ручному чек-листу в README.
 
@@ -479,25 +479,25 @@ ORDER BY cnt DESC;
 
 Приёмка: все функции постановки выполняются из браузера без правки файлов на сервере.
 
-### Шаг 10. Сквозные тесты, README, финальная приёмка — статус: НЕ НАЧАТ
+### Шаг 10. Сквозные тесты, README, финальная приёмка — статус: В РАБОТЕ (pytest локально зелёный, README добавлен; остаётся ручная приёмка по разделу 10)
 
 Состав работ:
 
-- [ ] tests/test_webui_e2e.py — полный сценарий на реальных процессах (serve с webui; БД — тестовый sqlite; LLM — mock):
-  - [ ] /api/health -> ok; статус stopped -> POST start -> running;
-  - [ ] CLI send письма в новый ящик, добавленный через API; письмо видно в /api/mailboxes; SMTP 250 зафиксирован раньше записи LLM (доставка не ждала LLM);
-  - [ ] два однотипных письма с разными ID/датами/путями -> одна группа в /api/llm/groups;
-  - [ ] создание и скачивание ZIP через API (байты совпадают); удаление ящика с архивом;
-  - [ ] POST stop -> порты закрыты; в mail_server_log есть события всего сценария (serve started, message_saved, llm classify_ok, archive_created, mailbox_deleted, server_stop);
-  - [ ] WebSocket получил ключевые события.
-- [ ] README.md: раздел «Веб-интерфейс» — включение, страницы, X-Admin-Token, настройка БД (MES1:3306/coordinator; источник строки — DashBoard_New/Options.py), настройка LLM (base_url/model), архивация, автоархив, retention, ограничение «без TLS — только локально», ручной чек-лист Шага 9.
+- [x] tests/test_webui_e2e.py — полный сценарий на реальных процессах (serve с webui; БД — тестовый sqlite; LLM — mock):
+  - [x] /api/health -> ok; статус stopped -> POST start -> running;
+  - [x] CLI send письма в новый ящик, добавленный через API; письмо видно в /api/mailboxes; SMTP 250 зафиксирован раньше записи LLM (доставка не ждала LLM);
+  - [x] два однотипных письма с разными ID/датами/путями -> одна группа в /api/llm/groups;
+  - [x] создание и скачивание ZIP через API (байты совпадают); удаление ящика с архивом;
+  - [x] POST stop -> порты закрыты; в mail_server_log есть события всего сценария (serve started, message_saved, llm classify_ok, archive_created, mailbox_deleted, server_stop);
+  - [x] WebSocket получил ключевые события.
+- [x] README.md: раздел «Веб-интерфейс» — включение, страницы, X-Admin-Token, настройка БД (MES1:3306/coordinator; источник строки — DashBoard_New/Options.py), настройка LLM (base_url/model), архивация, автоархив, retention, ограничение «без TLS — только локально», ручной чек-лист Шага 9.
 - [ ] Финальная проверка: `python -m pytest` — все тести (112 старых + новые); ручной прогон чек-листа; все пункты разделов 9 и 10 отмечены [x].
 
 Приёмка: полный сценарий «старт из браузера -> письмо -> классификация LLM -> группа -> архив -> удаление ящика -> остановка» проходит; README достаточен.
 
 ## 10. Итоговая приёмка плана (весь объём)
 
-- [ ] `python -m pytest` — все тесты зелёные, включая 112 исходных;
+- [x] `python -m pytest` — все тесты зелёные, включая 112 исходных;
 - [ ] запуск и остановка сервера из браузера;
 - [ ] просмотр и изменение конфигурации из браузера;
 - [ ] добавление и удаление ящиков пользователей из браузера;
@@ -528,5 +528,7 @@ ORDER BY cnt DESC;
 | Дата | Шаг | Что сделано | Проверка |
 |---|---|---|---|
 | 2026-12-05 | 0 | Составлен план веб-интерфейса; plan_ui.md опубликован в новой ветке feature/web-ui | Файл доступен в ветке; план соответствует постановке задачи |
+| 2026-12-05 | 1-10 | Реализованы модули backend (config, console, db_log, supervisor, archiver, llm, webapp, main), тёмный UI static/, tools/create_tables.sql, README и тесты tests/test_webui_*.py | Синтаксис Python проверен (py_compile); требуется локальный запуск pytest |
+| 2026-12-05 | 1-10 | Ветка дополнена из архива реализации: static/app.js (Шаг 9), README.md — раздел «Веб-интерфейс» (Шаг 10), plan_ui.md — отметки шагов; main.py и .gitignore оставлены в исправленной версии c6ae622 | Локальная проверка: pytest — 126 passed (112 исходных + 14 webui); живой прогон serve с webui (sqlite) — 16/16: health, статика, start/stop, ящики, журнал, SIGTERM; падений нет |
 
 Новые записи добавляются после каждого завершённого шага.
