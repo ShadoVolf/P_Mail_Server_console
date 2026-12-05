@@ -4,3 +4,4 @@ mail_storage/
 .pytest_cache/
 config.json
 archives/
+mail_server.db

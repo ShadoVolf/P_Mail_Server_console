@@ -64,7 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("--port", type=int, default=None)
     fetch.add_argument("--limit", type=_non_negative_int, default=None)
     fetch.add_argument("--top", type=_non_negative_int, default=None)
-    fetch.add_argument("--list", dest="list_only", action="store_true")
+    fetch.add_argument("--list-only", "--list", dest="list_only", action="store_true",
+                       help="print the listing only, without message bodies")
     fetch.add_argument("--delete", action="store_true")
     fetch.set_defaults(func=_cmd_fetch)
     return parser
@@ -74,7 +75,7 @@ def _load_config(path: str) -> Config | None:
     try:
         return load_config(path)
     except ConfigError as exc:
-        console.err(f"config: {exc}")
+        console.err(f"config error: {exc}")
         return None
 
 
@@ -98,6 +99,38 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     llm_worker = LlmWorker(config.llm, storage, logger)
     supervisor = ServerSupervisor(config, storage, logger=logger, on_message=llm_worker.enqueue)
 
+    web_server = None
+    if config.webui.enabled:
+        app = create_app(args.config, supervisor, storage, logger, llm_worker)
+        web_server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host=config.webui.host,
+                port=config.webui.port,
+                log_level="warning",
+            )
+        )
+
+    stop_requested = threading.Event()
+
+    def _on_stop_signal(sig, frame):
+        console.log("serve: stop signal received, shutting down")
+        if web_server is not None:
+            web_server.handle_exit(sig, frame)
+        else:
+            stop_requested.set()
+
+    # Signal handlers are installed BEFORE the servers start, so an early
+    # SIGINT/SIGTERM cannot kill the process between "ports open" and
+    # "handlers installed" (uvicorn installs its own handlers only inside
+    # run(); plan_ui.md, section 1: console mode behaviour must not change).
+    previous_handlers: dict[int, object] = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous_handlers[sig] = signal.signal(sig, _on_stop_signal)
+        except ValueError:  # not the main thread; keep default behaviour
+            pass
+
     try:
         supervisor.start("serve")
     except Exception as exc:
@@ -105,11 +138,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         logger.shutdown()
         return 1
 
-    if config.webui.enabled:
-        app = create_app(args.config, supervisor, storage, logger, llm_worker)
+    if web_server is not None:
         console.log(f"web listening on {config.webui.host}:{config.webui.port}")
         try:
-            uvicorn.run(app, host=config.webui.host, port=config.webui.port, log_level="warning")
+            web_server.run()
         finally:
             if supervisor.state == "RUNNING":
                 supervisor.stop("serve")
@@ -117,19 +149,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             logger.shutdown()
         return 0
 
-    stop_requested = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(sig, lambda _s, _f: stop_requested.set())
-        except ValueError:
-            pass
     try:
         console.log("serve: press Ctrl+C to stop")
         while not stop_requested.wait(timeout=_POLL_SECONDS):
             pass
-    except KeyboardInterrupt:
-        pass
+    except KeyboardInterrupt:  # SIGINT before the handler was installed
+        console.log("serve: interrupt received, shutting down")
     finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
         if supervisor.state == "RUNNING":
             supervisor.stop("serve")
         console.set_sink(None)
@@ -165,8 +193,17 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     if not messages:
         console.log(f"fetch: mailbox {args.user} is empty")
         return 0
-    for msg in messages:
-        console.log(clients.describe_message(msg))
+
+    if args.list_only:
+        for message in messages:
+            console.log(
+                f"message {message.number} ({message.size} bytes) "
+                f"From: {message.from_ or '-'} "
+                f"Subject: {message.subject or '-'}"
+            )
+    else:
+        for message in messages:
+            console.log(clients.describe_message(message))
     return 0
 
 
