@@ -1,9 +1,9 @@
 {
   "settings": {
     "smtp_host": "127.0.0.1",
-    "smtp_port": 8025,
+    "smtp_port": 8010,
     "pop3_host": "127.0.0.1",
-    "pop3_port": 8110,
+    "pop3_port": 8015,
     "smtp_auth_required": true,
     "pop3_auth_required": true,
     "storage_root": "mail_storage"
