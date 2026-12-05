@@ -1,0 +1,618 @@
+"""FastAPI web application for P Mail Server Console."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+
+from mail_server import archiver
+from mail_server.config import (
+    ConfigError,
+    Mailbox,
+    build_config,
+    config_to_dict,
+    load_config,
+    mask_config,
+    mask_db_url,
+    save_config_atomic,
+    validate_login,
+)
+from mail_server.db_log import DbLogger, mail_llm_class
+from mail_server.llm import LlmClient, LlmWorker, extract_subject_and_body, get_llm_stats
+from mail_server.storage import MailStorage
+from mail_server.supervisor import ServerConflictError, ServerSupervisor
+
+APP_VERSION = "1.0.0"
+
+
+def _parse_iso_naive(val: str | None) -> datetime | None:
+    if not val:
+        return None
+    cleaned = val.strip().replace("Z", "+00:00")
+    dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def create_app(
+    config_path: str | Path,
+    supervisor: ServerSupervisor,
+    storage: MailStorage,
+    logger: DbLogger,
+    llm_worker: LlmWorker | None = None,
+) -> FastAPI:
+    app = FastAPI(title="P Mail Server Console", version=APP_VERSION)
+    boot_time = time.monotonic()
+    cfg_path = Path(config_path)
+    static_dir = Path(__file__).resolve().parent.parent / "static"
+    state_meta: dict[str, str | None] = {"last_auto_archive_at": None}
+
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.on_event("startup")
+    async def _on_startup() -> None:
+        loop = asyncio.get_running_loop()
+        if llm_worker is not None:
+            llm_worker.start(loop)
+        removed = archiver.cleanup_retention(
+            supervisor.config.archive.root, supervisor.config.archive.retention_days
+        )
+        if removed:
+            logger.log_event("INFO", "archive", "retention_cleanup", f"removed={removed}")
+
+        async def _auto_archive_loop() -> None:
+            last_day = ""
+            while True:
+                await asyncio.sleep(30)
+                cfg = supervisor.config.archive
+                if not cfg.auto_daily_time:
+                    continue
+                now = datetime.now()
+                today = now.strftime("%Y-%m-%d")
+                hhmm = now.strftime("%H:%M")
+                if hhmm == cfg.auto_daily_time and last_day != today:
+                    last_day = today
+                    try:
+                        since_dt = datetime.now(timezone.utc) - timedelta(days=1)
+                        summary = archiver.create_archive(
+                            storage,
+                            cfg.root,
+                            [m.login for m in supervisor.config.mailboxes],
+                            mailbox="all",
+                            since=since_dt,
+                            delete_source=False,
+                        )
+                        state_meta["last_auto_archive_at"] = summary["created_at"]
+                        logger.log_event(
+                            "INFO",
+                            "archive",
+                            "auto_archive_done",
+                            f"name={summary['name']} letters={summary['letters']}",
+                        )
+                    except Exception as exc:
+                        logger.log_event("ERROR", "archive", "auto_archive_failed", str(exc))
+
+        loop.create_task(_auto_archive_loop())
+
+    def require_token(x_admin_token: str | None = Header(default=None)) -> None:
+        pw = supervisor.config.webui.admin_password
+        if pw and x_admin_token != pw:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+    @app.get("/")
+    async def root():
+        return RedirectResponse(url="/static/index.html")
+
+    @app.get("/api/health")
+    async def health():
+        return {
+            "status": "ok",
+            "version": APP_VERSION,
+            "uptime": int(time.monotonic() - boot_time),
+            "auth_required": bool(supervisor.config.webui.admin_password),
+        }
+
+    @app.get("/api/status", dependencies=[Depends(require_token)])
+    async def get_status():
+        data = supervisor.status()
+        data["database"] = {
+            "enabled": logger.enabled,
+            "healthy": logger.healthy,
+            "dropped": logger.dropped,
+            "reason": logger.reason,
+        }
+        return data
+
+    @app.post("/api/server/start", dependencies=[Depends(require_token)])
+    async def start_server():
+        try:
+            supervisor.start("web")
+            return supervisor.status()
+        except ServerConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.post("/api/server/stop", dependencies=[Depends(require_token)])
+    async def stop_server():
+        try:
+            supervisor.stop("web")
+            return supervisor.status()
+        except ServerConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.get("/api/settings", dependencies=[Depends(require_token)])
+    async def get_settings():
+        res = mask_config(supervisor.config)
+        res["config_path"] = str(cfg_path)
+        return res
+
+    @app.put("/api/settings", dependencies=[Depends(require_token)])
+    async def put_settings(payload: dict):
+        prev = supervisor.config
+        merged = config_to_dict(prev)
+        for section in ("settings", "webui", "database", "llm", "archive"):
+            if section in payload and isinstance(payload[section], dict):
+                merged[section] = {**merged[section], **payload[section]}
+        for secret_cleanup in (
+            ("webui", "has_admin_password"),
+            ("database", "has_url_password"),
+            ("llm", "has_api_key"),
+        ):
+            merged[secret_cleanup[0]].pop(secret_cleanup[1], None)
+
+        if merged["webui"].get("admin_password") == "***":
+            merged["webui"]["admin_password"] = prev.webui.admin_password
+        if merged["llm"].get("api_key") == "***":
+            merged["llm"]["api_key"] = prev.llm.api_key
+        prev_masked_url, _ = mask_db_url(prev.database.url)
+        if merged["database"].get("url") == prev_masked_url:
+            merged["database"]["url"] = prev.database.url
+        try:
+            nxt = build_config(merged)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        save_config_atomic(cfg_path, nxt)
+        supervisor.apply_config(nxt)
+        requires_restart = [
+            f
+            for f, old_v, new_v in (
+                ("settings.smtp_host", prev.settings.smtp_host, nxt.settings.smtp_host),
+                ("settings.smtp_port", prev.settings.smtp_port, nxt.settings.smtp_port),
+                ("settings.pop3_host", prev.settings.pop3_host, nxt.settings.pop3_host),
+                ("settings.pop3_port", prev.settings.pop3_port, nxt.settings.pop3_port),
+                ("settings.storage_root", prev.settings.storage_root, nxt.settings.storage_root),
+                ("webui.enabled", prev.webui.enabled, nxt.webui.enabled),
+                ("webui.host", prev.webui.host, nxt.webui.host),
+                ("webui.port", prev.webui.port, nxt.webui.port),
+            )
+            if old_v != new_v
+        ]
+        changed_fields = [
+            f"{sec}.{k}"
+            for sec in ("settings", "webui", "database", "llm", "archive")
+            for k in config_to_dict(nxt)[sec]
+            if config_to_dict(nxt)[sec][k] != config_to_dict(prev)[sec][k]
+        ]
+        logger.log_event(
+            "INFO",
+            "web",
+            "config_saved",
+            f"fields={','.join(changed_fields)}" if changed_fields else "no_changes",
+        )
+        res = mask_config(nxt)
+        res["changed"] = changed_fields
+        res["requires_restart"] = requires_restart
+        return res
+
+    @app.post("/api/config/reload", dependencies=[Depends(require_token)])
+    async def reload_config():
+        try:
+            nxt = load_config(str(cfg_path))
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        prev = supervisor.config
+        supervisor.apply_config(nxt)
+        logger.log_event("INFO", "serve", "config_reloaded", "reloaded from disk")
+        res = mask_config(nxt)
+        res["requires_restart"] = [
+            f
+            for f, old_v, new_v in (
+                ("settings.smtp_host", prev.settings.smtp_host, nxt.settings.smtp_host),
+                ("settings.smtp_port", prev.settings.smtp_port, nxt.settings.smtp_port),
+                ("settings.pop3_host", prev.settings.pop3_host, nxt.settings.pop3_host),
+                ("settings.pop3_port", prev.settings.pop3_port, nxt.settings.pop3_port),
+                ("webui.host", prev.webui.host, nxt.webui.host),
+                ("webui.port", prev.webui.port, nxt.webui.port),
+            )
+            if old_v != new_v
+        ]
+        return res
+
+    @app.get("/api/mailboxes", dependencies=[Depends(require_token)])
+    async def get_mailboxes():
+        items = []
+        for box in supervisor.config.mailboxes:
+            entries = storage.list_messages(box.login)
+            items.append(
+                {
+                    "login": box.login,
+                    "domain": box.domain,
+                    "has_password": bool(box.password),
+                    "letters": len(entries),
+                    "bytes": sum(sz for _, sz in entries),
+                }
+            )
+        return {"mailboxes": items}
+
+    @app.post("/api/mailboxes", status_code=201, dependencies=[Depends(require_token)])
+    async def add_mailbox(payload: dict):
+        try:
+            login = validate_login(payload.get("login"), "login")
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if supervisor.config.mailbox(login) is not None:
+            raise HTTPException(status_code=400, detail=f"duplicate mailbox login: '{login}'")
+        domain = str(payload.get("domain") or "example.local")
+        password = str(payload.get("password") or "")
+        new_box = Mailbox(login=login, password=password, domain=domain)
+        cfg_dict = config_to_dict(supervisor.config)
+        cfg_dict["mailboxes"].append(
+            {"login": new_box.login, "password": new_box.password, "domain": new_box.domain}
+        )
+        nxt = build_config(cfg_dict)
+        save_config_atomic(cfg_path, nxt)
+        supervisor.apply_config(nxt)
+        storage.mailbox_dir(login)
+        logger.log_event("INFO", "web", "mailbox_added", f"login={login}")
+        return {
+            "login": login,
+            "domain": domain,
+            "has_password": bool(password),
+            "letters": 0,
+            "bytes": 0,
+        }
+
+    @app.get("/api/mailboxes/{login}/messages", dependencies=[Depends(require_token)])
+    async def get_mailbox_messages(login: str):
+        target = login.lower()
+        if supervisor.config.mailbox(target) is None:
+            raise HTTPException(status_code=404, detail="Mailbox not found")
+        messages = []
+        for uid, size in storage.list_messages(target):
+            raw = storage.get_message(target, uid) or b""
+            subj, body = extract_subject_and_body(raw)
+            messages.append(
+                {
+                    "uid": str(uid),
+                    "mailbox": target,
+                    "size": size,
+                    "subject": subj or "(без темы)",
+                    "bodyPreview": body[:240],
+                }
+            )
+        return {"mailbox": target, "messages": messages}
+
+    @app.delete("/api/mailboxes/{login}", dependencies=[Depends(require_token)])
+    async def delete_mailbox(
+        login: str,
+        archive: bool = True,
+        payload: dict | None = Body(default=None),
+    ):
+        target = login.lower()
+        if supervisor.config.mailbox(target) is None:
+            raise HTTPException(status_code=404, detail="Mailbox not found")
+        if not archive:
+            confirm = (payload or {}).get("confirm")
+            if confirm not in ("DELETE", target):
+                raise HTTPException(status_code=400, detail="Confirmation required")
+        else:
+            archiver.create_archive(
+                storage,
+                supervisor.config.archive.root,
+                [target],
+                mailbox=target,
+                delete_source=True,
+            )
+        box_dir = storage.mailbox_dir(target)
+        if box_dir.exists():
+            shutil.rmtree(box_dir)
+        cfg_dict = config_to_dict(supervisor.config)
+        cfg_dict["mailboxes"] = [m for m in cfg_dict["mailboxes"] if m["login"] != target]
+        nxt = build_config(cfg_dict)
+        save_config_atomic(cfg_path, nxt)
+        supervisor.apply_config(nxt)
+        logger.log_event("INFO", "web", "mailbox_deleted", f"login={target} archive={archive}")
+        return {"deleted": target, "archived": archive}
+
+    @app.get("/api/archives", dependencies=[Depends(require_token)])
+    async def get_archives():
+        root = supervisor.config.archive.root
+        return {
+            "archives": archiver.list_archives(root),
+            "meta": {
+                "root": root,
+                "auto_daily_time": supervisor.config.archive.auto_daily_time,
+                "retention_days": supervisor.config.archive.retention_days,
+                "last_auto_archive_at": state_meta["last_auto_archive_at"],
+            },
+        }
+
+    @app.post("/api/archives", status_code=201, dependencies=[Depends(require_token)])
+    async def post_archive(payload: dict):
+        since = (
+            datetime.fromisoformat(payload["since"].replace("Z", "+00:00"))
+            if payload.get("since")
+            else None
+        )
+        until = (
+            datetime.fromisoformat(payload["until"].replace("Z", "+00:00"))
+            if payload.get("until")
+            else None
+        )
+        if since and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        if until and until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        summary = archiver.create_archive(
+            storage,
+            supervisor.config.archive.root,
+            [m.login for m in supervisor.config.mailboxes],
+            mailbox=str(payload.get("mailbox") or "all"),
+            since=since,
+            until=until,
+            delete_source=bool(payload.get("delete_source")),
+        )
+        logger.log_event(
+            "INFO",
+            "archive",
+            "archive_created",
+            f"name={summary['name']} letters={summary['letters']} bytes={summary['size']}",
+        )
+        return summary
+
+    @app.get("/api/archives/{name}", dependencies=[Depends(require_token)])
+    async def download_archive(name: str):
+        try:
+            path = archiver.resolve_archive_path(supervisor.config.archive.root, name)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Archive not found")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Archive not found")
+        logger.log_event("INFO", "web", "archive_downloaded", f"name={name}")
+        return FileResponse(path, filename=name, media_type="application/zip")
+
+    @app.delete("/api/archives/{name}", dependencies=[Depends(require_token)])
+    async def remove_archive(name: str):
+        try:
+            path = archiver.resolve_archive_path(supervisor.config.archive.root, name)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Archive not found")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Archive not found")
+        path.unlink()
+        logger.log_event("INFO", "archive", "archive_deleted", f"name={name}")
+        return {"deleted": name}
+
+    @app.get("/api/logs", dependencies=[Depends(require_token)])
+    async def get_logs(
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        level: str | None = None,
+        component: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        search: str | None = None,
+    ):
+        since_dt = _parse_iso_naive(since)
+        until_dt = _parse_iso_naive(until)
+        items, total = logger.query_logs(
+            limit=limit,
+            offset=offset,
+            level=level,
+            component=component,
+            since=since_dt,
+            until=until_dt,
+            search=search,
+        )
+        return {
+            "items": items,
+            "total": total,
+            "database": {
+                "healthy": logger.healthy,
+                "dropped": logger.dropped,
+                "reason": logger.reason,
+            },
+        }
+
+    @app.get("/api/llm/stats", dependencies=[Depends(require_token)])
+    async def llm_stats():
+        stats = get_llm_stats(logger)
+        stats["enabled"] = supervisor.config.llm.enabled
+        stats["model"] = supervisor.config.llm.model
+        return stats
+
+    @app.get("/api/llm/groups", dependencies=[Depends(require_token)])
+    async def llm_groups(
+        category: str | None = None,
+        min_count: int = 1,
+        severity_min: int = 0,
+        since: str | None = None,
+        until: str | None = None,
+    ):
+        if logger.engine is None:
+            return {"groups": []}
+        stmt = select(
+            mail_llm_class.c.signature,
+            mail_llm_class.c.category,
+            func.count().label("cnt"),
+            func.max(mail_llm_class.c.severity).label("max_severity"),
+            func.max(mail_llm_class.c.ts).label("last_ts"),
+            func.min(mail_llm_class.c.ts).label("first_ts"),
+            func.max(mail_llm_class.c.uid).label("sample_uid"),
+            func.max(mail_llm_class.c.mailbox).label("sample_mailbox"),
+        )
+        if category and category != "all":
+            stmt = stmt.where(mail_llm_class.c.category == category.lower())
+        if severity_min > 0:
+            stmt = stmt.where(mail_llm_class.c.severity >= severity_min)
+        if since:
+            stmt = stmt.where(mail_llm_class.c.ts >= _parse_iso_naive(since))
+        if until:
+            stmt = stmt.where(mail_llm_class.c.ts <= _parse_iso_naive(until))
+        stmt = (
+            stmt.group_by(mail_llm_class.c.signature, mail_llm_class.c.category)
+            .having(func.count() >= min_count)
+            .order_by(func.max(mail_llm_class.c.severity).desc(), func.count().desc())
+        )
+        with logger.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        groups = []
+        for r in rows:
+            sample_subj = r["signature"]
+            try:
+                raw = storage.get_message(str(r["sample_mailbox"]), int(r["sample_uid"]))
+                if raw:
+                    subj, _ = extract_subject_and_body(raw)
+                    if subj:
+                        sample_subj = subj
+            except Exception:
+                pass
+            groups.append(
+                {
+                    "signature": r["signature"],
+                    "category": r["category"],
+                    "count": int(r["cnt"]),
+                    "max_severity": int(r["max_severity"]),
+                    "last_ts": r["last_ts"].isoformat() + "Z",
+                    "first_ts": r["first_ts"].isoformat() + "Z",
+                    "sample_subject": sample_subj,
+                }
+            )
+        return {"groups": groups}
+
+    @app.get("/api/llm/messages", dependencies=[Depends(require_token)])
+    async def llm_messages(
+        category: str | None = None,
+        severity_min: int = 0,
+        mailbox: str | None = None,
+        signature: str | None = None,
+    ):
+        if logger.engine is None:
+            return {"messages": []}
+        stmt = select(mail_llm_class)
+        if category and category != "all":
+            stmt = stmt.where(mail_llm_class.c.category == category.lower())
+        if severity_min > 0:
+            stmt = stmt.where(mail_llm_class.c.severity >= severity_min)
+        if mailbox:
+            stmt = stmt.where(mail_llm_class.c.mailbox == mailbox.lower())
+        if signature:
+            stmt = stmt.where(mail_llm_class.c.signature == signature)
+        stmt = stmt.order_by(mail_llm_class.c.ts.desc()).limit(200)
+        with logger.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        items = []
+        for r in rows:
+            subj = r["signature"]
+            try:
+                raw = storage.get_message(str(r["mailbox"]), int(r["uid"]))
+                if raw:
+                    extracted_subj, _ = extract_subject_and_body(raw)
+                    if extracted_subj:
+                        subj = extracted_subj
+            except Exception:
+                pass
+            items.append(
+                {
+                    "id": r["id"],
+                    "ts": r["ts"].isoformat() + "Z",
+                    "uid": r["uid"],
+                    "mailbox": r["mailbox"],
+                    "subject": subj,
+                    "category": r["category"],
+                    "severity": int(r["severity"]),
+                    "signature": r["signature"],
+                    "summary": r["summary"] or "",
+                    "model": r["model"] or "",
+                }
+            )
+        return {"messages": items}
+
+    @app.post("/api/llm/reclassify", dependencies=[Depends(require_token)])
+    async def llm_reclassify(payload: dict | None = Body(default=None)):
+        if logger.engine is None:
+            return {"processed": 0, "updated": 0}
+        body = payload or {}
+        stmt = select(mail_llm_class).where(mail_llm_class.c.category == "unknown")
+        if body.get("mailbox"):
+            stmt = stmt.where(mail_llm_class.c.mailbox == str(body["mailbox"]).lower())
+        if body.get("since"):
+            stmt = stmt.where(mail_llm_class.c.ts >= _parse_iso_naive(str(body["since"])))
+
+        with logger.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+
+        llm_cfg = supervisor.config.llm
+        client = LlmClient(llm_cfg.base_url, llm_cfg.api_key, llm_cfg.model, llm_cfg.timeout_seconds)
+        updated = 0
+        for r in rows:
+            raw = storage.get_message(str(r["mailbox"]), int(r["uid"]))
+            if not raw:
+                continue
+            subj, text = extract_subject_and_body(raw)
+            snippet = f"{subj}\n{text}".strip()[: llm_cfg.max_text_length]
+            res = await client.classify(snippet)
+            with logger.engine.begin() as conn:
+                conn.execute(
+                    mail_llm_class.update()
+                    .where(mail_llm_class.c.id == r["id"])
+                    .values(
+                        ts=datetime.now(timezone.utc).replace(tzinfo=None),
+                        category=res["category"],
+                        severity=res["severity"],
+                        signature=res["signature"],
+                        summary=res["summary"],
+                        model=res["model"],
+                    )
+                )
+            if res["category"] != "unknown":
+                updated += 1
+        logger.log_event("INFO", "web", "llm_reclassify", f"processed={len(rows)} updated={updated}")
+        return {"processed": len(rows), "updated": updated}
+
+    @app.websocket("/ws/logs")
+    async def ws_logs(websocket: WebSocket):
+        pw = supervisor.config.webui.admin_password
+        token = websocket.headers.get("x-admin-token") or websocket.query_params.get("token")
+        if pw and token != pw:
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[dict] = asyncio.Queue()
+
+        def on_event(wire: dict) -> None:
+            loop.call_soon_threadsafe(q.put_nowait, wire)
+
+        unsub = logger.add_ws_listener(on_event)
+        try:
+            recent, _ = logger.query_logs(limit=50)
+            await websocket.send_json({"type": "snapshot", "items": list(reversed(recent))})
+            while True:
+                item = await q.get()
+                await websocket.send_json({"type": "log", "record": item})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            unsub()
+
+    return app
