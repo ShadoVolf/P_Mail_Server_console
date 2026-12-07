@@ -8,9 +8,12 @@ Build from the repository root:
 
 Result: dist/PMailServerConsole/PMailServerConsole(.exe)  (onedir layout)
 
-Run the frozen app WITHOUT command-line arguments:
+Run the frozen app with NO commands at all (SMTP, POP3 and the web UI
+start automatically; the console prints the web interface link):
 
-    PMailServerConsole.exe serve
+    PMailServerConsole.exe
+
+A leading legacy "serve" argument is still accepted and ignored.
 
 Config lookup (mail_server/main.py, frozen build):
   - config.json is searched in the directory that contains the exe file
@@ -118,7 +121,7 @@ coll = COLLECT(
 # PyInstaller 6.x puts datas into the contents directory (dist/
 # PMailServerConsole/_internal), but the app looks for config next to the exe
 # file itself. Copy the example config there so the first run is:
-#   copy config.example.json config.json  ->  PMailServerConsole.exe serve
+#   copy config.example.json config.json  ->  PMailServerConsole.exe
 _dist_dir = Path(DISTPATH) / "PMailServerConsole"
 try:
     _dist_dir.mkdir(parents=True, exist_ok=True)
