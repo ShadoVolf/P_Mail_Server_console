@@ -12,8 +12,9 @@ import threading
 import uvicorn
 
 from mail_server import clients, console
-from mail_server.config import Config, ConfigError, load_config
+from mail_server.config import Config, ConfigError, load_config, save_config_atomic
 from mail_server.db_log import DbLogger
+from mail_server.db_users import sync_mailboxes_from_db
 from mail_server.llm import LlmWorker
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerSupervisor
@@ -84,6 +85,22 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if config is None:
         return 2
 
+    # First start / migration: import mailboxes from the users DB when it is
+    # reachable, otherwise keep the locally configured mailboxes unchanged.
+    db_cfg = config.database
+    sync_report: dict = {"connected": False, "added": [], "reason": ""}
+    if db_cfg.enabled and db_cfg.url:
+        new_cfg, sync_report = sync_mailboxes_from_db(
+            db_cfg.url, config, connect_timeout=db_cfg.connect_timeout_seconds
+        )
+        if new_cfg is not None:
+            save_config_atomic(args.config, new_cfg)
+            config = new_cfg
+        if sync_report.get("connected"):
+            console.log(f"serve: db sync done, mailboxes imported: {len(sync_report['added'])}")
+        else:
+            console.warn(f"serve: db sync skipped ({str(sync_report.get('reason', ''))[:80]}); using local mailboxes")
+
     storage = MailStorage(config.settings.storage_root)
     for box in config.mailboxes:
         storage.mailbox_dir(box.login)
@@ -95,6 +112,16 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         connect_timeout=config.database.connect_timeout_seconds,
     )
     console.set_sink(lambda lvl, comp, evt, det: logger.log_event(lvl, comp, evt, det))
+
+    if db_cfg.enabled and db_cfg.url:
+        logger.log_event(
+            "INFO",
+            "serve",
+            "db_mailbox_sync",
+            f"connected={sync_report.get('connected')} added={len(sync_report.get('added', []))}",
+        )
+        for item in sync_report.get("added", []):
+            logger.log_event("INFO", "serve", "mailbox_imported", f"login={item['login']} domain={item['domain']}")
 
     llm_worker = LlmWorker(config.llm, storage, logger)
     supervisor = ServerSupervisor(config, storage, logger=logger, on_message=llm_worker.enqueue)

@@ -54,6 +54,9 @@ class WebUISettings:
     host: str = "127.0.0.1"
     port: int = 8080
     admin_password: str = ""
+    # Role names (users_roles_id.Name / users_roles_data.Name) that may log in
+    # when authorization uses the external users DB.
+    admin_roles: tuple[str, ...] = ("администратор",)
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,12 @@ def _build_webui(data: dict) -> WebUISettings:
         kwargs["port"] = _require_port(raw["port"], "webui.port")
     if "admin_password" in raw:
         kwargs["admin_password"] = _require_str(raw["admin_password"], "webui.admin_password", allow_empty=True)
+    if "admin_roles" in raw:
+        val = raw["admin_roles"]
+        if not isinstance(val, list) or any(not isinstance(item, str) for item in val):
+            raise ConfigError("webui.admin_roles must be an array of strings")
+        cleaned = tuple(item.strip() for item in val if item.strip())
+        kwargs["admin_roles"] = cleaned or ("администратор",)
     return WebUISettings(**kwargs)
 
 
@@ -319,6 +328,7 @@ def mask_config(cfg: Config) -> dict:
             "port": cfg.webui.port,
             "admin_password": "***" if cfg.webui.admin_password else "",
             "has_admin_password": bool(cfg.webui.admin_password),
+            "admin_roles": list(cfg.webui.admin_roles),
         },
         "database": {
             "enabled": cfg.database.enabled,

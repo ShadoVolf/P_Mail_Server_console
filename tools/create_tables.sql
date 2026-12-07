@@ -28,3 +28,25 @@ CREATE TABLE IF NOT EXISTS mail_llm_class (
     INDEX idx_llm_signature (signature),
     INDEX idx_llm_ts (ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ----------------------------------------------------------------------------
+-- ВНЕШНИЕ ТАБЛИЦЫ (уже существуют в рабочей БД, сервером не создаются).
+-- Используются модулем mail_server/db_users.py:
+--   1) первая загрузка / перенос ящиков: логин, домен и пароль берутся из
+--      таблицы `пользователи` (Name, morion_email, Email_pass); отсутствующие
+--      локально ящики создаются в config.json при старте или кнопкой
+--      "Синхронизировать из БД";
+--   2) авторизация в веб-консоли: вход по Name или morion_email, пароль
+--      сверяется с Password / Email_pass, доступ разрешён только ролям из
+--      webui.admin_roles (по умолчанию "администратор"). Роль пользователя
+--      хранится в `пользователи`.Role и раскрывается через `users_roles_id`;
+--      дополнительная выдача доступа возможна через `users_roles_data`
+--      (Status = 1 и Name = имени разрешённой роли).
+-- При создании ящика через веб-интерфейс сервер дописывает строку в
+-- `пользователи` (Name, Email_pass, morion_email), если есть соединение с БД.
+--
+-- CREATE TABLE `пользователи` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
+-- CREATE TABLE `users_roles_id` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
+-- CREATE TABLE `users_roles_data` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
+-- CREATE TABLE `user_roles_parameters` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
+-- ----------------------------------------------------------------------------

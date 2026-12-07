@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import shutil
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 
 from mail_server import archiver
+from mail_server.auth import make_session_token, verify_session_token
 from mail_server.config import (
     ConfigError,
     Mailbox,
@@ -26,6 +28,7 @@ from mail_server.config import (
     validate_login,
 )
 from mail_server.db_log import DbLogger, mail_llm_class
+from mail_server.db_users import UsersDb, sync_mailboxes_from_db
 from mail_server.llm import LlmClient, LlmWorker, extract_subject_and_body, get_llm_stats
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerConflictError, ServerSupervisor
@@ -58,6 +61,54 @@ def create_app(
 
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    # ------------------------------------------------------------------ #
+    # Authorization helpers (DB users when connected, local admin otherwise)
+    # ------------------------------------------------------------------ #
+
+    users_db_cache: dict[str, UsersDb] = {}
+
+    def get_users_db() -> UsersDb | None:
+        """UsersDb for the current database.url, or None when not applicable."""
+        db_cfg = supervisor.config.database
+        url = db_cfg.url or ""
+        if not db_cfg.enabled or not url.startswith("mysql"):
+            return None
+        db = users_db_cache.get(url)
+        if db is None:
+            db = UsersDb(url, db_cfg.connect_timeout_seconds)
+            users_db_cache[url] = db
+        return db
+
+    def auth_mode() -> str:
+        """'db' (users table reachable), 'local' (admin password) or 'none'."""
+        db = get_users_db()
+        if db is not None and db.check_connection():
+            return "db"
+        if supervisor.config.webui.admin_password:
+            return "local"
+        return "none"
+
+    def session_secret() -> str:
+        return f"{supervisor.config.webui.admin_password}|{supervisor.config.database.url}"
+
+    def require_token(x_admin_token: str | None = Header(default=None)) -> None:
+        if auth_mode() == "none":
+            return
+        admin_pw = supervisor.config.webui.admin_password
+        if admin_pw and x_admin_token == admin_pw:
+            return
+        if verify_session_token(x_admin_token, session_secret()) is not None:
+            return
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    def ws_token_ok(token: str | None) -> bool:
+        if auth_mode() == "none":
+            return True
+        admin_pw = supervisor.config.webui.admin_password
+        if admin_pw and token == admin_pw:
+            return True
+        return verify_session_token(token, session_secret()) is not None
 
     @app.on_event("startup")
     async def _on_startup() -> None:
@@ -104,14 +155,43 @@ def create_app(
 
         loop.create_task(_auto_archive_loop())
 
-    def require_token(x_admin_token: str | None = Header(default=None)) -> None:
-        pw = supervisor.config.webui.admin_password
-        if pw and x_admin_token != pw:
-            raise HTTPException(status_code=401, detail="Unauthorized")
-
     @app.get("/")
     async def root():
         return RedirectResponse(url="/static/index.html")
+
+    @app.post("/api/auth/login")
+    async def auth_login(payload: dict):
+        username = str(payload.get("username") or "").strip()
+        password = str(payload.get("password") or "")
+        mode = auth_mode()
+        if mode == "db":
+            user = get_users_db().authenticate(
+                username, password, supervisor.config.webui.admin_roles
+            )
+            if user is None:
+                logger.log_event("WARN", "web", "auth_failed", f"src=db user={username[:32].encode('ascii', 'backslashreplace').decode()}")
+                raise HTTPException(status_code=401, detail="Invalid credentials or access denied")
+            token = make_session_token(user["username"], user["role"], session_secret())
+            logger.log_event(
+                "INFO", "web", "auth_ok",
+                f"src=db role_id={user['role_id']} user_len={len(user['username'])}",
+            )
+            return {"token": token, "username": user["username"], "role": user["role"], "mode": "db"}
+        if mode == "local":
+            admin_pw = supervisor.config.webui.admin_password
+            if username.lower() not in ("admin", "administrator", "администратор") or not password or not hmac.compare_digest(password, admin_pw):
+                logger.log_event("WARN", "web", "auth_failed", "src=local")
+                raise HTTPException(status_code=401, detail="Invalid credentials")
+            token = make_session_token(username, "local-admin", session_secret())
+            logger.log_event("INFO", "web", "auth_ok", "src=local")
+            return {"token": token, "username": username, "role": "local-admin", "mode": "local"}
+        # Authorization is not configured: keep the API open as before.
+        return {"token": "", "username": "", "role": "", "mode": "none"}
+
+    @app.get("/api/auth/me", dependencies=[Depends(require_token)])
+    async def auth_me():
+        mode = auth_mode()
+        return {"mode": mode, "auth_required": mode != "none", "admin_roles": list(supervisor.config.webui.admin_roles)}
 
     @app.get("/api/health")
     async def health():
@@ -119,7 +199,8 @@ def create_app(
             "status": "ok",
             "version": APP_VERSION,
             "uptime": int(time.monotonic() - boot_time),
-            "auth_required": bool(supervisor.config.webui.admin_password),
+            "auth_required": auth_mode() != "none",
+            "auth_mode": auth_mode(),
         }
 
     @app.get("/api/status", dependencies=[Depends(require_token)])
@@ -253,6 +334,27 @@ def create_app(
             )
         return {"mailboxes": items}
 
+    @app.post("/api/mailboxes/sync", dependencies=[Depends(require_token)])
+    async def sync_mailboxes():
+        """Import mailboxes from the users DB: create the missing ones locally."""
+        db_cfg = supervisor.config.database
+        new_cfg, report = sync_mailboxes_from_db(
+            db_cfg.url if db_cfg.enabled else "",
+            supervisor.config,
+            connect_timeout=db_cfg.connect_timeout_seconds,
+        )
+        if new_cfg is not None:
+            save_config_atomic(cfg_path, new_cfg)
+            supervisor.apply_config(new_cfg)
+            for item in report["added"]:
+                storage.mailbox_dir(item["login"])
+        report["mailboxes_total"] = len(supervisor.config.mailboxes)
+        logger.log_event(
+            "INFO", "web", "mailboxes_sync",
+            f"connected={report['connected']} added={len(report['added'])}",
+        )
+        return report
+
     @app.post("/api/mailboxes", status_code=201, dependencies=[Depends(require_token)])
     async def add_mailbox(payload: dict):
         try:
@@ -272,6 +374,25 @@ def create_app(
         save_config_atomic(cfg_path, nxt)
         supervisor.apply_config(nxt)
         storage.mailbox_dir(login)
+
+        # Mirror the new mailbox into the external users DB (best effort):
+        # the DB stays usable as a source for first start / migration.
+        db_written = False
+        users_db = get_users_db()
+        if users_db is not None:
+            try:
+                db_written = users_db.upsert_mailbox(login, password, domain)
+            except Exception as exc:
+                logger.log_event(
+                    "WARN", "web", "mailbox_db_failed",
+                    f"login={login} err={str(exc)[:120].encode('ascii', 'backslashreplace').decode()}",
+                )
+            else:
+                logger.log_event(
+                    "INFO", "web", "mailbox_db_added" if db_written else "mailbox_db_exists",
+                    f"login={login}",
+                )
+
         logger.log_event("INFO", "web", "mailbox_added", f"login={login}")
         return {
             "login": login,
@@ -279,6 +400,7 @@ def create_app(
             "has_password": bool(password),
             "letters": 0,
             "bytes": 0,
+            "db_written": db_written,
         }
 
     @app.get("/api/mailboxes/{login}/messages", dependencies=[Depends(require_token)])
@@ -591,9 +713,8 @@ def create_app(
 
     @app.websocket("/ws/logs")
     async def ws_logs(websocket: WebSocket):
-        pw = supervisor.config.webui.admin_password
         token = websocket.headers.get("x-admin-token") or websocket.query_params.get("token")
-        if pw and token != pw:
+        if not ws_token_ok(token):
             await websocket.close(code=1008)
             return
         await websocket.accept()

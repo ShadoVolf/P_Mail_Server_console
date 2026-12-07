@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from mail_server.config import ConfigError, build_config, save_config_atomic
+from mail_server.db_log import DbLogger
+from mail_server.storage import MailStorage
+from mail_server.supervisor import ServerSupervisor
+from mail_server.webapp import create_app
+
+
+def _make_app(tmp_path, webui: dict):
+    cfg = build_config(
+        {
+            "settings": {"storage_root": str(tmp_path / "mail")},
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "webui": webui,
+            "database": {"enabled": False, "url": ""},
+        }
+    )
+    cfg_path = tmp_path / "config.json"
+    save_config_atomic(cfg_path, cfg)
+    storage = MailStorage(cfg.settings.storage_root)
+    logger = DbLogger(url="", enabled=False)
+    sup = ServerSupervisor(cfg, storage, logger=logger)
+    app = create_app(cfg_path, sup, storage, logger)
+    return app, logger
+
+
+@pytest.mark.asyncio
+async def test_login_local_admin_and_session_token(tmp_path):
+    app, logger = _make_app(tmp_path, {"admin_password": "sekret"})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            bad = await client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+            assert bad.status_code == 401
+
+            ok = await client.post("/api/auth/login", json={"username": "admin", "password": "sekret"})
+            assert ok.status_code == 200
+            body = ok.json()
+            assert body["mode"] == "local"
+            assert body["token"]
+
+            # Protected endpoint rejects missing/invalid tokens...
+            assert (await client.get("/api/mailboxes")).status_code == 401
+            assert (
+                await client.get("/api/mailboxes", headers={"X-Admin-Token": "forged|a|b|c"})
+            ).status_code == 401
+            # ...and accepts the session token as well as the legacy admin password.
+            assert (
+                await client.get("/api/mailboxes", headers={"X-Admin-Token": body["token"]})
+            ).status_code == 200
+            assert (
+                await client.get("/api/mailboxes", headers={"X-Admin-Token": "sekret"})
+            ).status_code == 200
+
+            me = await client.get("/api/auth/me", headers={"X-Admin-Token": body["token"]})
+            assert me.status_code == 200
+            assert me.json()["mode"] == "local"
+
+            health = await client.get("/api/health")
+            assert health.json()["auth_mode"] == "local"
+            assert health.json()["auth_required"] is True
+    finally:
+        logger.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_auth_disabled_without_password_and_db(tmp_path):
+    app, logger = _make_app(tmp_path, {})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            login = await client.post("/api/auth/login", json={"username": "x", "password": "y"})
+            assert login.status_code == 200
+            assert login.json()["mode"] == "none"
+
+            assert (await client.get("/api/mailboxes")).status_code == 200
+            health = await client.get("/api/health")
+            assert health.json()["auth_mode"] == "none"
+            assert health.json()["auth_required"] is False
+    finally:
+        logger.shutdown()
+
+
+def test_admin_roles_config_validation():
+    cfg = build_config(
+        {
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "webui": {"admin_roles": ["администратор", "mail_admin"]},
+        }
+    )
+    assert cfg.webui.admin_roles == ("администратор", "mail_admin")
+
+    with pytest.raises(ConfigError):
+        build_config(
+            {
+                "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+                "webui": {"admin_roles": "администратор"},
+            }
+        )

@@ -33,6 +33,25 @@
     return sessionStorage.getItem("pmail_admin_token") || "";
   }
 
+  function getAuthUser() {
+    return sessionStorage.getItem("pmail_admin_user") || "";
+  }
+
+  function setAuthSession(token, username) {
+    if (token) sessionStorage.setItem("pmail_admin_token", token);
+    else sessionStorage.removeItem("pmail_admin_token");
+    if (username) sessionStorage.setItem("pmail_admin_user", username);
+    else sessionStorage.removeItem("pmail_admin_user");
+    updateAuthButton();
+  }
+
+  function updateAuthButton() {
+    const btn = document.getElementById("btn-token-modal");
+    if (!btn) return;
+    const user = getAuthUser();
+    btn.textContent = user ? `Выйти (${user})` : "Авторизация";
+  }
+
   function toast(text, kind = "info") {
     const stack = document.getElementById("toast-stack");
     const el = document.createElement("div");
@@ -75,8 +94,8 @@
     if (tok) headers["X-Admin-Token"] = tok;
     const res = await fetch(url, Object.assign({}, opts, { headers }));
     if (res.status === 401) {
-      openTokenModal();
-      throw new Error("Требуется X-Admin-Token");
+      openLoginModal();
+      throw new Error("Требуется авторизация");
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
@@ -110,28 +129,66 @@
     });
   }
 
-  function openTokenModal() {
+  function openLoginModal() {
     showModal(
-      `<div class="panel-header"><h2>Авторизация (X-Admin-Token)</h2></div>
+      `<div class="panel-header"><h2>Авторизация</h2></div>
        <div class="panel-body">
          <div class="field">
-           <label>Пароль администратора (webui.admin_password)</label>
-           <input id="inp-token" type="password" value="${esc(getToken())}" />
+           <label>Пользователь</label>
+           <input id="inp-login" type="text" autocomplete="username" />
+         </div>
+         <div class="field">
+           <label>Пароль</label>
+           <input id="inp-password" type="password" autocomplete="current-password" />
+         </div>
+         <div class="muted" style="font-size:12px;">
+           При наличии соединения с БД вход выполняется по таблице «пользователи»
+           (роль «администратор» или другая разрешённая роль), иначе — по паролю
+           администратора (webui.admin_password), пользователь «admin».
          </div>
        </div>
        <div class="modal-footer">
          <button class="btn btn-ghost" id="m-cancel">Отмена</button>
-         <button class="btn btn-primary" id="m-save">Применить</button>
+         <button class="btn btn-primary" id="m-login">Войти</button>
        </div>`,
       (close) => {
+        const doLogin = async () => {
+          const username = document.getElementById("inp-login").value.trim();
+          const password = document.getElementById("inp-password").value;
+          try {
+            const res = await fetch("/api/auth/login", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ username, password }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            if (data.mode === "none") {
+              setAuthSession("", "");
+              toast("Авторизация отключена (пароль и БД не заданы)", "info");
+            } else {
+              setAuthSession(data.token, data.username || username);
+              toast(`Вход выполнен: ${data.username || username} (${data.role || data.mode})`, "success");
+            }
+            close();
+            renderRoute();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
         document.getElementById("m-cancel").onclick = close;
-        document.getElementById("m-save").onclick = () => {
-          sessionStorage.setItem("pmail_admin_token", document.getElementById("inp-token").value.trim());
-          close();
-          renderRoute();
+        document.getElementById("m-login").onclick = doLogin;
+        document.getElementById("inp-password").onkeydown = (e) => {
+          if (e.key === "Enter") doLogin();
         };
       }
     );
+  }
+
+  function logout() {
+    setAuthSession("", "");
+    toast("Вы вышли из системы");
+    renderRoute();
   }
 
   async function refreshStatus() {
@@ -287,7 +344,10 @@
         </div>
       </section>
       <section class="panel">
-        <div class="panel-header"><h2>Почтовые ящики (${data.mailboxes.length})</h2></div>
+        <div class="panel-header">
+          <h2>Почтовые ящики (${data.mailboxes.length})</h2>
+          <button class="btn btn-ghost" id="btn-sync-db" title="Загрузить ящики из таблицы «пользователи» внешней БД">Синхронизировать из БД</button>
+        </div>
         <div class="table-wrap"><table><thead><tr><th>Логин</th><th>Домен</th><th>Пароль</th><th class="right">Писем</th><th class="right">Размер</th><th class="right">Действия</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="muted">Нет ящиков</td></tr>'}</tbody></table></div>
       </section>`;
 
@@ -323,6 +383,20 @@
         toast("Ящик добавлен", "success");
         renderMailboxes();
       } catch (err) { toast(err.message, "error"); }
+    };
+
+    document.getElementById("btn-sync-db").onclick = async () => {
+      try {
+        const res = await api("/api/mailboxes/sync", { method: "POST" });
+        if (!res.connected) {
+          toast(`БД недоступна, используются локальные ящики`, "error");
+        } else if (!res.added.length) {
+          toast(`БД: ящиков ${res.total_remote}, новых нет (всего ${res.mailboxes_total})`, "info");
+        } else {
+          toast(`Импортировано из БД: ${res.added.length} (${res.added.map((b) => b.login).join(", ")})`, "success");
+        }
+        renderMailboxes();
+      } catch (e) { toast(e.message, "error"); }
     };
 
     document.querySelectorAll("[data-msgs]").forEach((btn) => {
@@ -743,7 +817,11 @@
   }
 
   window.addEventListener("hashchange", renderRoute);
-  document.getElementById("btn-token-modal").onclick = openTokenModal;
+  document.getElementById("btn-token-modal").onclick = () => {
+    if (getToken()) logout();
+    else openLoginModal();
+  };
+  updateAuthButton();
   if (!location.hash) location.hash = "#/status";
 
   const sock = new window.PMailWS(
