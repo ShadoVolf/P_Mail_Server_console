@@ -28,7 +28,13 @@ from mail_server.config import (
     validate_login,
 )
 from mail_server.db_log import DbLogger, mail_llm_class
-from mail_server.db_users import MAILBOXES_TABLE, UsersDb, sync_mailboxes_from_db
+from mail_server.db_users import (
+    ADMIN_ROLE_NAME,
+    MAILBOXES_TABLE,
+    WEB_PERMISSION_NAME,
+    UsersDb,
+    sync_mailboxes_from_db,
+)
 from mail_server.llm import LlmClient, LlmWorker, extract_subject_and_body, get_llm_stats
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerConflictError, ServerSupervisor
@@ -165,9 +171,7 @@ def create_app(
         password = str(payload.get("password") or "")
         mode = auth_mode()
         if mode == "db":
-            user = get_users_db().authenticate(
-                username, password, supervisor.config.webui.admin_roles
-            )
+            user = get_users_db().authenticate(username, password)
             if user is None:
                 logger.log_event("WARN", "web", "auth_failed", f"src=db user={username[:32].encode('ascii', 'backslashreplace').decode()}")
                 raise HTTPException(status_code=401, detail="Invalid credentials or access denied")
@@ -199,7 +203,12 @@ def create_app(
     @app.get("/api/auth/me", dependencies=[Depends(require_token)])
     async def auth_me():
         mode = auth_mode()
-        return {"mode": mode, "auth_required": mode != "none", "admin_roles": list(supervisor.config.webui.admin_roles)}
+        return {
+            "mode": mode,
+            "auth_required": mode != "none",
+            "admin_role": ADMIN_ROLE_NAME,
+            "web_permission": WEB_PERMISSION_NAME,
+        }
 
     @app.get("/api/health")
     async def health():

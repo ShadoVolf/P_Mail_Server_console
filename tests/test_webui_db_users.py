@@ -46,6 +46,43 @@ def test_sync_without_connection_keeps_local_config():
     assert report2["source_table"] == MAILBOXES_TABLE
 
 
+def test_auth_role_rules(tmp_path):
+    from mail_server.db_users import (
+        UsersDb,
+        metadata as users_metadata,
+        roles_data_table,
+        roles_id_table,
+        users_table,
+    )
+
+    db = UsersDb(f"sqlite:///{tmp_path}/auth.db")
+    engine = db._get_engine()
+    users_metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(roles_id_table.insert().values(ID=1, Name="Администратор"))
+        conn.execute(roles_id_table.insert().values(ID=2, Name="Оператор"))
+        conn.execute(roles_data_table.insert().values(Role_ID=2, Name="P_Mail_Server", Status=1))
+        conn.execute(roles_data_table.insert().values(Role_ID=3, Name="P_Mail_Server", Status=0))
+        conn.execute(users_table.insert().values(Name="adminuser", Password="pw", Role=1))
+        conn.execute(users_table.insert().values(Name="opuser", Password="pw", Role=2))
+        conn.execute(users_table.insert().values(Name="offuser", Password="pw", Role=3))
+        conn.execute(users_table.insert().values(Name="norole", Password="pw"))
+
+    admin = db.authenticate("adminuser", "pw")
+    assert admin is not None
+    assert admin["role"] == "Администратор"
+
+    # Role without admin name but with P_Mail_Server / Status = 1 row.
+    operator = db.authenticate("opuser", "pw")
+    assert operator is not None
+    assert operator["role"] == "Оператор"
+
+    # Same permission name but Status = 0 -> denied, no role -> denied.
+    assert db.authenticate("offuser", "pw") is None
+    assert db.authenticate("norole", "pw") is None
+    assert db.authenticate("adminuser", "bad") is None
+
+
 def test_mailboxes_table_roundtrip(tmp_path):
     from mail_server.db_users import (
         UsersDb,

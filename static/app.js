@@ -142,9 +142,10 @@
            <input id="inp-password" type="password" autocomplete="current-password" />
          </div>
          <div class="muted" style="font-size:12px;">
-           При наличии соединения с БД вход выполняется по таблице «пользователи»
-           (роль «администратор» или другая разрешённая роль), иначе — по логину
-           и паролю из config (webui.admin_login / webui.admin_password).
+           При наличии соединения с БД вход выполняется по таблице «пользователи»:
+           доступ разрешён роли «Администратор» (users_roles_id) либо ролям,
+           у которых в users_roles_data есть строка P_Mail_Server со Status = 1.
+           Без БД — логин и пароль из config (webui.admin_login / webui.admin_password).
          </div>
        </div>
        <div class="modal-footer">

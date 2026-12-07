@@ -6,8 +6,10 @@ The external DB is used only as a source for two things:
    dedicated `mail_server_mailboxes` table (created automatically; seeded from
    `пользователи` when empty) and missing ones are created in the local
    config.json. Day-to-day operation always uses the local config.
-2. Web console authorization: users are authenticated against `пользователи`
-   and their role is resolved through `users_roles_id` / `users_roles_data`.
+2. Web console authorization: users are authenticated against `пользователи`;
+   access is granted when their Role references a `users_roles_id` row named
+   "Администратор", or when their role has a `users_roles_data` row with
+   Name = "P_Mail_Server" and Status = 1.
 
 Connection problems degrade gracefully: every method returns "no connection"
 instead of raising, so the server keeps working with local data.
@@ -31,6 +33,10 @@ DEFAULT_DOMAIN = "example.local"
 # Dedicated table for mailbox loading (NOT `пользователи`): auto-created on
 # first sync, seeded from `пользователи` when it is still empty.
 MAILBOXES_TABLE = "mail_server_mailboxes"
+
+# Authorization: allowed roles and the per-role web permission.
+ADMIN_ROLE_NAME = "Администратор"
+WEB_PERMISSION_NAME = "P_Mail_Server"
 
 metadata = MetaData()
 
@@ -333,38 +339,44 @@ class UsersDb:
     # Authorization
     # ------------------------------------------------------------------ #
 
-    def _allowed_role_ids(self, conn, allowed_roles: tuple[str, ...] | list[str]) -> set[int]:
-        wanted = {str(r).strip().lower() for r in (allowed_roles or ()) if str(r).strip()}
-        if not wanted:
-            return set()
-        ids: set[int] = set()
-        rows = conn.execute(select(roles_id_table.c.ID, roles_id_table.c.Name)).mappings().all()
-        for row in rows:
-            if (row["Name"] or "").strip().lower() in wanted and row["ID"] is not None:
-                ids.add(int(row["ID"]))
-        # Roles may also be granted through users_roles_data (Status = 1).
-        extra = conn.execute(
-            select(roles_data_table.c.Role_ID).where(
-                roles_data_table.c.Status == 1,
-                func.lower(roles_data_table.c.Name).in_(wanted),
-            )
-        ).scalars().all()
-        for role_id in extra:
-            if role_id is not None:
-                ids.add(int(role_id))
-        return ids
+    def _role_name(self, conn, role_id: int) -> str:
+        name = conn.execute(
+            select(roles_id_table.c.Name).where(roles_id_table.c.ID == int(role_id))
+        ).scalar()
+        return (name or "").strip()
 
-    def authenticate(
-        self,
-        username: str,
-        password: str,
-        allowed_roles: tuple[str, ...] | list[str],
-    ) -> dict | None:
+    def _has_web_permission(self, conn, role_id: int) -> bool:
+        """True when the role has a users_roles_data row P_Mail_Server / Status = 1."""
+        row = conn.execute(
+            select(roles_data_table.c.ID).where(
+                roles_data_table.c.Role_ID == int(role_id),
+                roles_data_table.c.Status == 1,
+                func.lower(roles_data_table.c.Name) == WEB_PERMISSION_NAME.lower(),
+            ).limit(1)
+        ).first()
+        return row is not None
+
+    def _role_allowed(self, conn, role_id: int) -> bool:
+        """Access rules: role «Администратор» or P_Mail_Server permission.
+
+        Allowed users are those whose `пользователи`.Role references a
+        `users_roles_id` row named "Администратор", OR whose role has a
+        `users_roles_data` row with Name = "P_Mail_Server" and Status = 1.
+        """
+        if role_id is None:
+            return False
+        role_name = self._role_name(conn, role_id)
+        if role_name.lower() == ADMIN_ROLE_NAME.lower():
+            return True
+        return self._has_web_permission(conn, role_id)
+
+    def authenticate(self, username: str, password: str) -> dict | None:
         """Check credentials against `пользователи`.
 
         The login matches Name or morion_email; the password matches the
-        Password or Email_pass column. Access is granted only when the user
-        role resolves to one of the allowed role names.
+        Password or Email_pass column. Access is granted only to users with
+        the «Администратор» role or with the P_Mail_Server permission
+        (users_roles_data: Name = "P_Mail_Server", Status = 1).
         """
         if not self.check_connection():
             return None
@@ -396,16 +408,13 @@ class UsersDb:
                 email_pass = (row["Email_pass"] or "").strip()
                 if password not in (stored, email_pass) or not password:
                     return None
-                allowed_ids = self._allowed_role_ids(conn, allowed_roles)
                 role_id = row["Role"]
-                if role_id is None or int(role_id) not in allowed_ids:
+                if not self._role_allowed(conn, role_id):
                     return None
-                role_name = conn.execute(
-                    select(roles_id_table.c.Name).where(roles_id_table.c.ID == int(role_id))
-                ).scalar()
+                role_name = self._role_name(conn, int(role_id)) if role_id is not None else ""
             return {
                 "username": (row["Name"] or username).strip(),
-                "role": (role_name or "").strip(),
+                "role": role_name,
                 "role_id": int(role_id),
             }
         except Exception as exc:

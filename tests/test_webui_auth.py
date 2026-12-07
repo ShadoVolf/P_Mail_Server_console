@@ -107,19 +107,11 @@ async def test_auth_disabled_without_password_and_db(tmp_path):
         logger.shutdown()
 
 
-def test_admin_roles_config_validation():
+def test_admin_login_config_still_supported():
     cfg = build_config(
         {
             "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
-            "webui": {"admin_roles": ["администратор", "mail_admin"]},
+            "webui": {"admin_login": "supervisor", "admin_password": "pw2"},
         }
     )
-    assert cfg.webui.admin_roles == ("администратор", "mail_admin")
-
-    with pytest.raises(ConfigError):
-        build_config(
-            {
-                "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
-                "webui": {"admin_roles": "администратор"},
-            }
-        )
+    assert cfg.webui.admin_login == "supervisor"
