@@ -115,3 +115,40 @@ def test_admin_login_config_still_supported():
         }
     )
     assert cfg.webui.admin_login == "supervisor"
+
+
+@pytest.mark.asyncio
+async def test_login_rate_limited_after_8_attempts(tmp_path):
+    app, logger = _make_app(tmp_path, {"admin_password": "sekret"})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for _ in range(8):
+                bad = await client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+                assert bad.status_code == 401
+            # 9th attempt is blocked even with valid credentials (429).
+            limited = await client.post("/api/auth/login", json={"username": "admin", "password": "sekret"})
+            assert limited.status_code == 429
+            # The public status endpoint keeps working while login is limited.
+            assert (await client.get("/api/status")).status_code == 200
+    finally:
+        logger.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_login_local_admin_with_non_ascii_password(tmp_path):
+    app, logger = _make_app(tmp_path, {"admin_password": "пароль-секрет"})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.post("/api/auth/login", json={"username": "admin", "password": "пароль-секрет"})
+            assert ok.status_code == 200
+            body = ok.json()
+            assert body["mode"] == "local"
+            # Session token works with the non-ASCII admin password config.
+            assert (
+                await client.get("/api/mailboxes", headers={"X-Admin-Token": body["token"]})
+            ).status_code == 200
+            # Wrong non-ASCII password is still rejected.
+            bad = await client.post("/api/auth/login", json={"username": "admin", "password": "пароль-неверный"})
+            assert bad.status_code == 401
+    finally:
+        logger.shutdown()
