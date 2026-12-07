@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import poplib
 import signal
 import smtplib
+import sys
 import threading
+from pathlib import Path
 
 import uvicorn
 
@@ -22,6 +25,27 @@ from mail_server.webapp import create_app
 
 DEFAULT_CONFIG = "config.json"
 _POLL_SECONDS = 0.2
+
+
+def _frozen_exe_dir() -> Path | None:
+    """Directory of the frozen executable, or None when running unpackaged."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return None
+
+
+def default_config_path() -> str:
+    """Default config location.
+
+    In a frozen (PyInstaller) build the config lives next to the exe file
+    itself, never inside the PyInstaller bundle/temp directory. When running
+    from source the previous behaviour is kept: config.json in the current
+    working directory.
+    """
+    exe_dir = _frozen_exe_dir()
+    if exe_dir is not None:
+        return str(exe_dir / DEFAULT_CONFIG)
+    return DEFAULT_CONFIG
 
 
 def _non_negative_int(value: str) -> int:
@@ -42,11 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     serve = subparsers.add_parser("serve", help="run the SMTP, POP3, and optional web UI servers")
-    serve.add_argument("--config", default=DEFAULT_CONFIG, metavar="FILE")
+    serve.add_argument("--config", default=default_config_path(), metavar="FILE")
     serve.set_defaults(func=_cmd_serve)
 
     send = subparsers.add_parser("send", help="send one message over SMTP")
-    send.add_argument("--config", default=DEFAULT_CONFIG, metavar="FILE")
+    send.add_argument("--config", default=default_config_path(), metavar="FILE")
     send.add_argument("--from", dest="sender", required=True, metavar="ADDRESS")
     send.add_argument("--to", dest="recipient", required=True, metavar="ADDRESS")
     send.add_argument("--subject", default="")
@@ -58,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.set_defaults(func=_cmd_send)
 
     fetch = subparsers.add_parser("fetch", help="download and print one mailbox")
-    fetch.add_argument("--config", default=DEFAULT_CONFIG, metavar="FILE")
+    fetch.add_argument("--config", default=default_config_path(), metavar="FILE")
     fetch.add_argument("--user", required=True)
     fetch.add_argument("--password", default=None)
     fetch.add_argument("--host", default=None)
@@ -236,6 +260,13 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    exe_dir = _frozen_exe_dir()
+    if exe_dir is not None:
+        # Anchor the process to the directory that contains the exe file, so
+        # relative paths from config.json (storage_root, archive.root, sqlite
+        # URL) resolve next to the executable, never inside the PyInstaller
+        # bundle or its temp directory.
+        os.chdir(exe_dir)
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

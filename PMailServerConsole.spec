@@ -8,24 +8,32 @@ Build from the repository root:
 
 Result: dist/PMailServerConsole/PMailServerConsole(.exe)  (onedir layout)
 
-The web UI (static/), the example config and the SQL bootstrap script are
-bundled as data files. mail_server/webapp.py resolves static/ as
-Path(__file__).parent.parent / "static"; inside a frozen app that path points
-into the bundle root (sys._MEIPASS), so the frozen app serves the same web UI
-as when run with "python -m mail_server".
+Run the frozen app WITHOUT command-line arguments:
 
-config.json is NOT bundled: it stays next to the executable (default value of
---config is "config.json", resolved against the current working directory).
-Copy config.example.json to config.json before the first run.
+    PMailServerConsole.exe serve
+
+Config lookup (mail_server/main.py, frozen build):
+  - config.json is searched in the directory that contains the exe file
+    itself (sys.executable), NOT inside the PyInstaller bundle/temp
+    directory (sys._MEIPASS).
+  - on startup the frozen app also chdirs to the exe directory, so relative
+    paths from config.json (storage_root, archive.root, sqlite URL) land
+    next to the executable too.
+  - an explicit --config FILE argument still overrides the default.
+When running from source ("python -m mail_server") behaviour is unchanged:
+config.json in the current working directory.
+
+After the build config.example.json is copied next to the exe; copy it to
+config.json for the first run.
 """
 
+import shutil
 from pathlib import Path
 
 ROOT = Path(SPECPATH)  # noqa: F821  (provided by PyInstaller)
 
 datas = [
     (str(ROOT / "static"), "static"),
-    (str(ROOT / "config.example.json"), "."),
     (str(ROOT / "tools" / "create_tables.sql"), "tools"),
 ]
 binaries = []
@@ -106,3 +114,14 @@ coll = COLLECT(
     upx_exclude=[],
     name="PMailServerConsole",
 )
+
+# PyInstaller 6.x puts datas into the contents directory (dist/
+# PMailServerConsole/_internal), but the app looks for config next to the exe
+# file itself. Copy the example config there so the first run is:
+#   copy config.example.json config.json  ->  PMailServerConsole.exe serve
+_dist_dir = Path(DISTPATH) / "PMailServerConsole"
+try:
+    _dist_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "config.example.json", _dist_dir / "config.example.json")
+except OSError as _exc:  # pragma: no cover - non-fatal build convenience
+    print(f"WARNING: could not copy config.example.json next to the exe: {_exc}")
