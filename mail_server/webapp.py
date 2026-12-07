@@ -220,8 +220,10 @@ def create_app(
             "auth_mode": auth_mode(),
         }
 
-    @app.get("/api/status", dependencies=[Depends(require_token)])
+    @app.get("/api/status")
     async def get_status():
+        # Public read-only status for the main dashboard (no control actions).
+        # Start/stop and other mutating endpoints still require a token.
         data = supervisor.status()
         data["database"] = {
             "enabled": logger.enabled,

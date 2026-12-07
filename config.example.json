@@ -18,13 +18,113 @@
       "login": "bob",
       "password": "",
       "domain": "example.local"
+    },
+    {
+      "login": "l_kobuzova",
+      "password": "Qwerty14",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "dima",
+      "password": "Arcanum666",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "a_bichin",
+      "password": "Qwerty76",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "l_slacheva",
+      "password": "Qwerty2",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "o_vorobieva",
+      "password": "Qwerty73",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "klim",
+      "password": "Qwerty84",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "rassvet",
+      "password": "Qwerty63",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "i_sarina",
+      "password": "Qwerty68",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "j_kolpakov",
+      "password": "Qwerty62",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "n_kulakov",
+      "password": "Qwerty16",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "s_chernorichky",
+      "password": "Qwerty4",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "h_punda",
+      "password": "Qwerty20",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "l_golovkova",
+      "password": "Qwerty71",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "kamochkin",
+      "password": "Qwerty43",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "u_lutfulina",
+      "password": "Qwerty19",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "draginskay",
+      "password": "Qwerty92",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "kosygina",
+      "password": "Qwerty89",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "parchukov",
+      "password": "Qwerty90",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "a_naumov",
+      "password": "Qwerty91",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "borodkin",
+      "password": "Qwerty93",
+      "domain": "morion.npk2"
     }
   ],
   "webui": {
     "enabled": true,
     "host": "127.0.0.1",
     "port": 8089,
-    "admin_password": "",
+    "admin_password": "1234",
     "admin_login": "admin"
   },
   "database": {

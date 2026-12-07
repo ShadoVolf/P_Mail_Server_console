@@ -43,6 +43,17 @@
     if (username) sessionStorage.setItem("pmail_admin_user", username);
     else sessionStorage.removeItem("pmail_admin_user");
     updateAuthButton();
+    // Reconnect WebSocket with the new (or empty) token so live logs
+    // appear only after a successful login and stop after logout.
+    if (window.__pmailSock) {
+      try {
+        window.__pmailSock.close();
+      } catch (_) {}
+      // Allow a new connection after close.
+      window.__pmailSock.closed = false;
+      window.__pmailSock.delay = 1000;
+      window.__pmailSock.connect();
+    }
   }
 
   function updateAuthButton() {
@@ -172,6 +183,7 @@
               toast(`Вход выполнен: ${data.username || username} (${data.role || data.mode})`, "success");
             }
             close();
+            refreshStatus();
             renderRoute();
           } catch (err) {
             toast(err.message, "error");
@@ -189,17 +201,30 @@
   function logout() {
     setAuthSession("", "");
     toast("Вы вышли из системы");
+    refreshStatus();
     renderRoute();
   }
 
   async function refreshStatus() {
     try {
+      // /api/status is public (read-only view of the main screen).
+      // Control actions (start/stop) still require a token.
       state.status = await api("/api/status");
       const btn = document.getElementById("btn-global-power");
-      const running = state.status.state === "RUNNING";
-      btn.textContent = running ? "Остановить сервер" : "Запустить сервер";
-      btn.className = running ? "btn btn-danger" : "btn btn-primary";
-      btn.onclick = () => (running ? confirmStop() : startServer());
+      if (!btn) return;
+      const running = state.status && state.status.state === "RUNNING";
+      const authenticated = !!getToken();
+      if (authenticated) {
+        btn.disabled = false;
+        btn.textContent = running ? "Остановить сервер" : "Запустить сервер";
+        btn.className = running ? "btn btn-danger" : "btn btn-primary";
+        btn.onclick = () => (running ? confirmStop() : startServer());
+      } else {
+        btn.disabled = false;
+        btn.textContent = "Требуется авторизация";
+        btn.className = "btn btn-ghost";
+        btn.onclick = () => openLoginModal();
+      }
       if (state.route === "status") renderStatus();
     } catch (_) {}
   }
@@ -296,7 +321,13 @@
       </section>
       <section class="panel">
         <div class="panel-header">
-          <h2>Живая консоль логов · ${state.wsConnected ? "WebSocket подключён" : "переподключение"}</h2>
+          <h2>Живая консоль логов · ${
+            !getToken()
+              ? "требуется авторизация"
+              : state.wsConnected
+                ? "WebSocket подключён"
+                : "переподключение"
+          }</h2>
           <div class="toolbar">
             <select id="sel-ws-lvl">
               <option value="ALL">Все</option><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="ERROR">ERROR</option>
@@ -306,7 +337,12 @@
             <button type="button" class="btn btn-ghost" id="btn-ws-clear">Очистить</button>
           </div>
         </div>
-        <div class="log-console">${rows || '<div class="panel-body muted">Ожидание событий...</div>'}</div>
+        <div class="log-console">${
+          rows ||
+          (getToken()
+            ? '<div class="panel-body muted">Ожидание событий...</div>'
+            : '<div class="panel-body muted">Войдите, чтобы видеть живые логи и управлять сервером.</div>')
+        }</div>
       </section>`;
     document.getElementById("btn-refresh-st").onclick = refreshStatus;
     const sel = document.getElementById("sel-ws-lvl");
@@ -837,6 +873,11 @@
     document.querySelectorAll(".nav-item").forEach((el) => {
       el.classList.toggle("active", el.getAttribute("data-route") === state.route);
     });
+    // Main screen (status) is view-only without login; all other screens require auth.
+    if (state.route !== "status" && !getToken()) {
+      openLoginModal();
+      // Still attempt render so a successful login can refresh; 401 will re-prompt.
+    }
     try {
       if (state.route === "status") renderStatus();
       else if (state.route === "mailboxes") await renderMailboxes();
@@ -867,6 +908,7 @@
       if (state.route === "status") renderStatus();
     }
   );
+  window.__pmailSock = sock;
   sock.connect();
   refreshStatus();
   setInterval(refreshStatus, 5000);
