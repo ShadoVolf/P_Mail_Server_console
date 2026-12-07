@@ -29,6 +29,23 @@ CREATE TABLE IF NOT EXISTS mail_llm_class (
     INDEX idx_llm_ts (ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Таблица 3: почтовые ящики для загрузки при первом старте / переносе
+-- (отдельная таблица, НЕ `пользователи`). Создаётся сервером автоматически
+-- при первом запуске синхронизации; при пустой таблице наполняется из
+-- `пользователи` (morion_email / Email_pass, source = import). Ящики,
+-- созданные через веб-интерфейс, пишутся сюда же (source = web).
+CREATE TABLE IF NOT EXISTS mail_server_mailboxes (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    login      VARCHAR(64)  NOT NULL,               -- логин ящика (уникальный)
+    domain     VARCHAR(100) NOT NULL DEFAULT 'example.local',
+    password   VARCHAR(64)  NULL,                   -- пароль ящика (NULL = без пароля)
+    email      VARCHAR(150) NULL,                   -- полный адрес login@domain
+    enabled    TINYINT(1)   NOT NULL DEFAULT 1,     -- 0 = пропускается при загрузке
+    created_at DATETIME     NULL,
+    source     VARCHAR(16)  NULL DEFAULT 'web',     -- web | import
+    UNIQUE KEY uq_msbox_login (login)
+) ENGINE=MyISAM DEFAULT CHARSET=cp1251;
+
 -- ----------------------------------------------------------------------------
 -- ВНЕШНИЕ ТАБЛИЦЫ (уже существуют в рабочей БД, сервером не создаются).
 -- Используются модулем mail_server/db_users.py:
@@ -41,9 +58,10 @@ CREATE TABLE IF NOT EXISTS mail_llm_class (
 --      webui.admin_roles (по умолчанию "администратор"). Роль пользователя
 --      хранится в `пользователи`.Role и раскрывается через `users_roles_id`;
 --      дополнительная выдача доступа возможна через `users_roles_data`
---      (Status = 1 и Name = имени разрешённой роли).
--- При создании ящика через веб-интерфейс сервер дописывает строку в
--- `пользователи` (Name, Email_pass, morion_email), если есть соединение с БД.
+--      (Status = 1 и Name = имени разрешённой роли);
+--   2) первичное наполнение таблицы mail_server_mailboxes: при её пустоте
+--      логин/домен/пароль переносятся из `пользователи`
+--      (Name, morion_email, Email_pass).
 --
 -- CREATE TABLE `пользователи` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
 -- CREATE TABLE `users_roles_id` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';

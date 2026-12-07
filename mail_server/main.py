@@ -118,7 +118,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             "INFO",
             "serve",
             "db_mailbox_sync",
-            f"connected={sync_report.get('connected')} added={len(sync_report.get('added', []))}",
+            f"table={sync_report.get('source_table', 'n/a')} connected={sync_report.get('connected')}"
+            f" added={len(sync_report.get('added', []))} reason={str(sync_report.get('reason', ''))[:80]}",
         )
         for item in sync_report.get("added", []):
             logger.log_event("INFO", "serve", "mailbox_imported", f"login={item['login']} domain={item['domain']}")

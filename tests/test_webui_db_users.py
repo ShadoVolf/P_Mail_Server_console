@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from mail_server.auth import make_session_token, verify_session_token
 from mail_server.config import build_config, save_config_atomic
 from mail_server.db_log import DbLogger
-from mail_server.db_users import sync_mailboxes_from_db
+from mail_server.db_users import MAILBOXES_TABLE, sync_mailboxes_from_db
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerSupervisor
 from mail_server.webapp import create_app
@@ -33,7 +33,7 @@ def test_sync_without_connection_keeps_local_config():
     assert report["connected"] is False
     assert report["added"] == []
 
-    # Reachable DB without the users tables also degrades to local mode.
+    # Non-mysql URLs (sqlite in tests) degrade to local mode as well.
     cfg2 = build_config(
         {
             "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
@@ -43,6 +43,57 @@ def test_sync_without_connection_keeps_local_config():
     new_cfg2, report2 = sync_mailboxes_from_db("sqlite://", cfg2)
     assert new_cfg2 is None
     assert report2["connected"] is False
+    assert report2["source_table"] == MAILBOXES_TABLE
+
+
+def test_mailboxes_table_roundtrip(tmp_path):
+    from mail_server.db_users import (
+        UsersDb,
+        mailboxes_metadata,
+        mailboxes_table,
+        metadata as users_metadata,
+        users_table,
+    )
+
+    url = f"sqlite:///{tmp_path}/users.db"
+    db = UsersDb(url)
+    engine = db._get_engine()
+    users_metadata.create_all(engine)
+    mailboxes_metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            users_table.insert().values(
+                Name="petrov", Password="x", Email_pass="pw1",
+                morion_email="petrov@corp.local", Role=1,
+            )
+        )
+        conn.execute(
+            users_table.insert().values(Name="Иванов", morion_email="ivanov@corp.local")
+        )
+
+    assert db.check_connection() is True
+    # First seed fills the dedicated table from `пользователи`, second is a no-op.
+    assert db.seed_from_users_if_empty() == 2
+    assert db.seed_from_users_if_empty() == 0
+
+    boxes, skipped = db.fetch_mailboxes()
+    assert skipped == 0
+    by_login = {b["login"]: b for b in boxes}
+    assert set(by_login) == {"petrov", "ivanov"}
+    assert all(b["domain"] == "corp.local" for b in boxes)
+    assert by_login["petrov"]["password"] == "pw1"
+    assert by_login["ivanov"]["password"] == ""
+
+    # Web-created mailboxes go into the same dedicated table.
+    assert db.upsert_mailbox("newbox", "secret", "example.local") is True
+    assert db.upsert_mailbox("newbox", "secret", "example.local") is False
+
+    rows = db.fetch_table_rows()
+    assert len(rows) == 3
+    sources = {r["login"]: r["source"] for r in rows}
+    assert sources["newbox"] == "web"
+    assert sources["petrov"] == "import"
+    assert all(r["enabled"] for r in rows)
 
 
 @pytest.mark.asyncio
@@ -66,6 +117,11 @@ async def test_sync_endpoint_reports_no_connection(tmp_path):
             assert res.status_code == 200
             body = res.json()
             assert body["connected"] is False
+            assert body["source_table"] == MAILBOXES_TABLE
             assert body["mailboxes_total"] == 1
+
+            # Viewing the source table requires a DB connection.
+            unavailable = await client.get("/api/mailboxes/db-table")
+            assert unavailable.status_code == 503
     finally:
         logger.shutdown()

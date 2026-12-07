@@ -28,7 +28,7 @@ from mail_server.config import (
     validate_login,
 )
 from mail_server.db_log import DbLogger, mail_llm_class
-from mail_server.db_users import UsersDb, sync_mailboxes_from_db
+from mail_server.db_users import MAILBOXES_TABLE, UsersDb, sync_mailboxes_from_db
 from mail_server.llm import LlmClient, LlmWorker, extract_subject_and_body, get_llm_stats
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerConflictError, ServerSupervisor
@@ -344,7 +344,7 @@ def create_app(
 
     @app.post("/api/mailboxes/sync", dependencies=[Depends(require_token)])
     async def sync_mailboxes():
-        """Import mailboxes from the users DB: create the missing ones locally."""
+        """Import mailboxes from the DB mailboxes table: create missing locally."""
         db_cfg = supervisor.config.database
         new_cfg, report = sync_mailboxes_from_db(
             db_cfg.url if db_cfg.enabled else "",
@@ -359,9 +359,23 @@ def create_app(
         report["mailboxes_total"] = len(supervisor.config.mailboxes)
         logger.log_event(
             "INFO", "web", "mailboxes_sync",
-            f"connected={report['connected']} added={len(report['added'])}",
+            f"table={report['source_table']} connected={report['connected']}"
+            f" added={len(report['added'])} remote={report['total_remote']}"
+            f" seeded_from_users={report.get('seeded_from_users', 0)}",
         )
         return report
+
+    @app.get("/api/mailboxes/db-table", dependencies=[Depends(require_token)])
+    async def mailboxes_db_table():
+        """Contents of the table mailboxes are loaded from."""
+        users_db = get_users_db()
+        if users_db is None or not users_db.check_connection():
+            raise HTTPException(status_code=503, detail="Users DB unavailable")
+        if not users_db.ensure_mailboxes_table():
+            raise HTTPException(status_code=503, detail=users_db.reason or "Mailboxes table unavailable")
+        rows = users_db.fetch_table_rows()
+        logger.log_event("INFO", "web", "db_table_viewed", f"table={MAILBOXES_TABLE} rows={len(rows)}")
+        return {"table": MAILBOXES_TABLE, "rows": rows, "count": len(rows)}
 
     @app.post("/api/mailboxes", status_code=201, dependencies=[Depends(require_token)])
     async def add_mailbox(payload: dict):

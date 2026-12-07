@@ -346,7 +346,8 @@
       <section class="panel">
         <div class="panel-header">
           <h2>Почтовые ящики (${data.mailboxes.length})</h2>
-          <button class="btn btn-ghost" id="btn-sync-db" title="Загрузить ящики из таблицы «пользователи» внешней БД">Синхронизировать из БД</button>
+          <button class="btn btn-ghost" id="btn-db-table" title="Просмотреть таблицу mail_server_mailboxes в БД">Таблица в БД</button>
+          <button class="btn btn-ghost" id="btn-sync-db" title="Загрузить ящики из таблицы mail_server_mailboxes внешней БД">Синхронизировать из БД</button>
         </div>
         <div class="table-wrap"><table><thead><tr><th>Логин</th><th>Домен</th><th>Пароль</th><th class="right">Писем</th><th class="right">Размер</th><th class="right">Действия</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="muted">Нет ящиков</td></tr>'}</tbody></table></div>
       </section>`;
@@ -389,13 +390,40 @@
       try {
         const res = await api("/api/mailboxes/sync", { method: "POST" });
         if (!res.connected) {
-          toast(`БД недоступна, используются локальные ящики`, "error");
+          toast(`БД недоступна (${res.source_table}), используются локальные ящики`, "error");
         } else if (!res.added.length) {
-          toast(`БД: ящиков ${res.total_remote}, новых нет (всего ${res.mailboxes_total})`, "info");
+          toast(`${res.source_table}: ящиков ${res.total_remote}, новых нет (всего ${res.mailboxes_total})`, "info");
         } else {
-          toast(`Импортировано из БД: ${res.added.length} (${res.added.map((b) => b.login).join(", ")})`, "success");
+          toast(`Импортировано из ${res.source_table}: ${res.added.length} (${res.added.map((b) => b.login).join(", ")})`, "success");
         }
         renderMailboxes();
+      } catch (e) { toast(e.message, "error"); }
+    };
+
+    document.getElementById("btn-db-table").onclick = async () => {
+      try {
+        const res = await api("/api/mailboxes/db-table");
+        const rows = res.rows.map((r) => `
+          <tr>
+            <td class="mono muted">${r.id}</td>
+            <td class="mono">${esc(r.login)}</td>
+            <td class="mono">${esc(r.domain)}</td>
+            <td class="mono">${r.password ? esc(r.password) : '<span class="muted">—</span>'}</td>
+            <td class="mono muted">${esc(r.email || "—")}</td>
+            <td class="${r.enabled ? "ok" : "warn"}">${r.enabled ? "да" : "нет"}</td>
+            <td class="mono muted">${esc(r.created_at || "—")}</td>
+            <td class="mono muted">${esc(r.source || "—")}</td>
+          </tr>`).join("");
+        showModal(
+          `<div class="panel-header"><h2>Таблица ${esc(res.table)} (${res.count})</h2></div>
+           <div class="panel-body table-wrap" style="max-height:65vh;overflow-y:auto;">
+             <table><thead><tr><th>ID</th><th>Логин</th><th>Домен</th><th>Пароль</th><th>Email</th><th>Вкл</th><th>Создан</th><th>Источник</th></tr></thead>
+             <tbody>${rows || '<tr><td colspan="8" class="muted">Таблица пуста</td></tr>'}</tbody></table>
+             <div class="muted" style="margin-top:8px;font-size:12px;">Таблица создаётся автоматически; при первом запуске наполняется из «пользователи» (source = import), ящики из веб-интерфейса пишутся с source = web.</div>
+           </div>
+           <div class="modal-footer"><button class="btn btn-ghost" id="m-close">Закрыть</button></div>`,
+          (close) => { document.getElementById("m-close").onclick = close; }
+        );
       } catch (e) { toast(e.message, "error"); }
     };
 
