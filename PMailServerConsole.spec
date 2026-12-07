@@ -3,8 +3,15 @@
 
 Build from the repository root:
 
-    pip install -r requirements.txt pyinstaller
+    python -m pip install -r requirements.txt pyinstaller
     pyinstaller PMailServerConsole.spec
+
+IMPORTANT (mysql fix): mysql-connector-python MUST be installed in the SAME
+Python environment you build with, otherwise Analysis cannot resolve the
+hidden imports below and the frozen exe fails with
+"ModuleNotFoundError: No module named 'mysql'". Check before building:
+
+    python -c "import mysql.connector; print(mysql.connector.__version__)"
 
 Result: dist/PMailServerConsole/PMailServerConsole(.exe)  (onedir layout)
 
@@ -33,7 +40,35 @@ config.json for the first run.
 import shutil
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_submodules  # noqa: F401
+
 ROOT = Path(SPECPATH)  # noqa: F821  (provided by PyInstaller)
+
+# --- mysql-connector-python fix -------------------------------------------
+# SQLAlchemy resolves the "mysql+mysqlconnector://" dialect DYNAMICALLY at
+# runtime, so static analysis alone cannot see all mysql.* submodules.
+# Collect them explicitly. mysql.connector also imports its locales and
+# pooling modules lazily (error messages, pooled connections), so a plain
+# "mysql.connector" hidden import is not enough.
+try:
+    import mysql.connector  # noqa: F401  (fail EARLY if not installed)
+    _MYSQL_OK = True
+except ImportError:
+    _MYSQL_OK = False
+
+if not _MYSQL_OK:
+    raise SystemExit(
+        "ERROR: mysql-connector-python is not installed in the build "
+        "environment.\nRun:  python -m pip install -r requirements.txt\n"
+        "then rebuild. Otherwise the frozen exe will fail with "
+        "'No module named mysql'."
+    )
+
+MYSQL_HIDDEN_IMPORTS = collect_submodules("mysql.connector") + [
+    "mysql",
+    "mysql.connector",
+]
+# ---------------------------------------------------------------------------
 
 datas = [
     (str(ROOT / "static"), "static"),
@@ -67,8 +102,7 @@ hiddenimports = [
     "sqlalchemy",
     "sqlalchemy.dialects.sqlite",
     "sqlalchemy.dialects.mysql",
-    "mysql",
-    "mysql.connector",
+] + MYSQL_HIDDEN_IMPORTS + [
     "httpx",
 ]
 
