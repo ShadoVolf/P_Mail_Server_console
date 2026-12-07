@@ -57,6 +57,30 @@
     }
   }
 
+  function isLatin1Safe(str) {
+    // HTTP header values must be ISO-8859-1. A stale token with Cyrillic
+    // (stored before the server switched to ASCII-safe tokens) would make
+    // fetch throw 'String contains non ISO-8859-1 code point' before the
+    // request is even sent — detect it and force a clean re-login.
+    return /^[\x00-\xFF]*$/.test(str);
+  }
+
+  function authHeaders(extra = {}) {
+    const headers = Object.assign({}, extra);
+    const tok = getToken();
+    if (tok) {
+      if (!isLatin1Safe(tok)) {
+        // Drop the broken session and ask the user to log in again; the
+        // request itself goes out without a token (server answers 401).
+        setAuthSession("", "");
+        openLoginModal();
+        return headers;
+      }
+      headers["X-Admin-Token"] = tok;
+    }
+    return headers;
+  }
+
   function updateAuthButton() {
     const btn = document.getElementById("btn-token-modal");
     if (!btn) return;
@@ -100,10 +124,8 @@
   }
 
   async function api(url, opts = {}) {
-    const headers = Object.assign({}, opts.headers || {});
+    const headers = authHeaders(opts.headers || {});
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const tok = getToken();
-    if (tok) headers["X-Admin-Token"] = tok;
     const res = await fetch(url, Object.assign({}, opts, { headers }));
     if (res.status === 401) {
       openLoginModal();
@@ -115,10 +137,7 @@
   }
 
   async function downloadWithToken(name) {
-    const headers = {};
-    const tok = getToken();
-    if (tok) headers["X-Admin-Token"] = tok;
-    const res = await fetch(`/api/archives/${encodeURIComponent(name)}`, { headers });
+    const res = await fetch(`/api/archives/${encodeURIComponent(name)}`, { headers: authHeaders() });
     if (!res.ok) throw new Error("Не удалось скачать архив");
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -153,6 +172,9 @@
   }
 
   async function openLoginModal(hint) {
+    const modalEl = document.getElementById("login-modal");
+    // Already visible (e.g. opened by a failed request) — do not re-render.
+    if (!modalEl.classList.contains("hidden")) return;
     const errEl = document.getElementById("login-error");
     errEl.classList.add("hidden");
     const info = await fetchHealth();
@@ -236,31 +258,44 @@
     renderRoute();
   }
 
+  function updatePowerButton() {
+    const btn = document.getElementById("btn-global-power");
+    if (!btn) return;
+    const running = state.status && state.status.state === "RUNNING";
+    const authenticated = !!getToken() || !state.authRequired;
+    if (authenticated) {
+      btn.disabled = false;
+      btn.textContent = running ? "Остановить сервер" : "Запустить сервер";
+      btn.className = running ? "btn btn-danger" : "btn btn-primary";
+      btn.onclick = () => (running ? confirmStop() : startServer());
+    } else {
+      btn.disabled = false;
+      btn.textContent = "Требуется авторизация";
+      btn.className = "btn btn-ghost";
+      btn.onclick = () => openLoginModal();
+    }
+  }
+
   async function refreshStatus() {
     try {
       // /api/status is public (read-only view of the main screen).
       // Control actions (start/stop) still require a token — unless the
       // authorization is switched off in the settings (webui.auth_enabled).
-      const [statusData, health] = await Promise.all([api("/api/status"), fetchHealth()]);
-      state.status = statusData;
+      const health = await fetchHealth();
       state.authRequired = !!health.auth_required;
-      const btn = document.getElementById("btn-global-power");
-      if (!btn) return;
-      const running = state.status && state.status.state === "RUNNING";
-      const authenticated = !!getToken() || !state.authRequired;
-      if (authenticated) {
-        btn.disabled = false;
-        btn.textContent = running ? "Остановить сервер" : "Запустить сервер";
-        btn.className = running ? "btn btn-danger" : "btn btn-primary";
-        btn.onclick = () => (running ? confirmStop() : startServer());
-      } else {
-        btn.disabled = false;
-        btn.textContent = "Требуется авторизация";
-        btn.className = "btn btn-ghost";
-        btn.onclick = () => openLoginModal();
-      }
+      // Update the power button BEFORE /api/status: the login state must be
+      // reflected even when the status request itself fails (e.g. 401) —
+      // otherwise the "Требуется авторизация" button gets stuck forever.
+      updatePowerButton();
+      const statusData = await api("/api/status");
+      state.status = statusData;
+      updatePowerButton();
       if (state.route === "status") renderStatus();
-    } catch (_) {}
+    } catch (_) {
+      // Keep the power button in sync with the session even when the
+      // status request fails.
+      updatePowerButton();
+    }
   }
 
   async function startServer() {
