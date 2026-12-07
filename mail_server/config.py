@@ -53,6 +53,9 @@ class WebUISettings:
     enabled: bool = True
     host: str = "127.0.0.1"
     port: int = 8080
+    # Master switch for the login authorization: when false the console is
+    # open (no login screen, no tokens).
+    auth_enabled: bool = True
     admin_password: str = ""
     # Local login used when the users DB is unreachable.
     admin_login: str = "admin"
@@ -190,6 +193,8 @@ def _build_webui(data: dict) -> WebUISettings:
     kwargs: dict = {}
     if "enabled" in raw:
         kwargs["enabled"] = _require_bool(raw["enabled"], "webui.enabled")
+    if "auth_enabled" in raw:
+        kwargs["auth_enabled"] = _require_bool(raw["auth_enabled"], "webui.auth_enabled")
     if "host" in raw:
         kwargs["host"] = _require_str(raw["host"], "webui.host")
     if "port" in raw:
@@ -319,6 +324,7 @@ def mask_config(cfg: Config) -> dict:
         "settings": asdict(cfg.settings),
         "webui": {
             "enabled": cfg.webui.enabled,
+            "auth_enabled": cfg.webui.auth_enabled,
             "host": cfg.webui.host,
             "port": cfg.webui.port,
             "admin_password": "***" if cfg.webui.admin_password else "",

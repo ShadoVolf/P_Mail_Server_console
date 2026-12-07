@@ -30,21 +30,33 @@ CREATE TABLE IF NOT EXISTS mail_llm_class (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Таблица 3: почтовые ящики для загрузки при первом старте / переносе
--- (отдельная таблица, НЕ `пользователи`). Создаётся сервером автоматически
--- при первом запуске синхронизации; при пустой таблице наполняется из
--- `пользователи` (morion_email / Email_pass, source = import). Ящики,
+-- (отдельная таблица, НЕ `пользователи`). Структура:
+-- имя ящика (login) / функция (func) / домен (domain) / пароль (password) /
+-- описание (description). Создаётся сервером автоматически при первом
+-- запуске синхронизации; при отсутствии колонок func/description они
+-- добавляются ALTER'ом. Заполнение из `пользователи` выполняется только
+-- по запросу (кнопка «Импорт из пользователи», source = import). Ящики,
 -- созданные через веб-интерфейс, пишутся сюда же (source = web).
 CREATE TABLE IF NOT EXISTS mail_server_mailboxes (
-    id         INT AUTO_INCREMENT PRIMARY KEY,
-    login      VARCHAR(64)  NOT NULL,               -- логин ящика (уникальный)
-    domain     VARCHAR(100) NOT NULL DEFAULT 'example.local',
-    password   VARCHAR(64)  NULL,                   -- пароль ящика (NULL = без пароля)
-    email      VARCHAR(150) NULL,                   -- полный адрес login@domain
-    enabled    TINYINT(1)   NOT NULL DEFAULT 1,     -- 0 = пропускается при загрузке
-    created_at DATETIME     NULL,
-    source     VARCHAR(16)  NULL DEFAULT 'web',     -- web | import
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    login       VARCHAR(64)  NOT NULL,               -- имя ящика (уникальный)
+    func        VARCHAR(100) NULL,                   -- функция / назначение ящика
+    domain      VARCHAR(100) NOT NULL DEFAULT 'example.local',
+    password    VARCHAR(64)  NULL,                   -- пароль ящика (NULL = без пароля)
+    description VARCHAR(255) NULL,                   -- описание
+    email       VARCHAR(150) NULL,                   -- полный адрес login@domain
+    enabled     TINYINT(1)   NOT NULL DEFAULT 1,     -- 0 = пропускается при загрузке
+    created_at  DATETIME     NULL,
+    source      VARCHAR(16)  NULL DEFAULT 'web',     -- web | import
     UNIQUE KEY uq_msbox_login (login)
 ) ENGINE=MyISAM DEFAULT CHARSET=cp1251;
+
+-- Миграция уже существующей таблицы (выполнять вручную, если сервер
+-- запускается со старой вершины кода; сам сервер добавляет колонки
+-- автоматически при синхронизации — ошибки "Duplicate column" означают,
+-- что колонки уже есть):
+-- ALTER TABLE mail_server_mailboxes ADD COLUMN func        VARCHAR(100) NULL;
+-- ALTER TABLE mail_server_mailboxes ADD COLUMN description VARCHAR(255) NULL;
 
 -- ----------------------------------------------------------------------------
 -- ВНЕШНИЕ ТАБЛИЦЫ (уже существуют в рабочей БД, сервером не создаются).
@@ -59,9 +71,9 @@ CREATE TABLE IF NOT EXISTS mail_server_mailboxes (
 --      разрешён: (а) ролям с именем "Администратор" в users_roles_id,
 --      (б) всем пользователям, чья роль имеет строку в users_roles_data
 --      с Name = "P_Mail_Server" и Status = 1 (сравнение без учёта регистра);
---   2) первичное наполнение таблицы mail_server_mailboxes: при её пустоте
---      логин/домен/пароль переносятся из `пользователи`
---      (Name, morion_email, Email_pass).
+--   2) заполнение таблицы mail_server_mailboxes из `пользователи`
+--      выполняется только по явному запросу (POST /api/mailboxes/import-users,
+--      кнопка «Импорт из пользователи»: Name, morion_email, Email_pass);
 --
 -- CREATE TABLE `пользователи` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
 -- CREATE TABLE `users_roles_id` (...) ENGINE=MyISAM CHARACTER SET 'cp1251';
