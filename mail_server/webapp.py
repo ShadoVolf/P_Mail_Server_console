@@ -391,3 +391,512 @@ def create_app(
         res["changed"] = changed_fields
         res["requires_restart"] = requires_restart
         return res
+
+    @app.post("/api/config/reload", dependencies=[Depends(require_token)])
+    async def reload_config():
+        try:
+            nxt = load_config(str(cfg_path))
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        prev = supervisor.config
+        supervisor.apply_config(nxt)
+        logger.log_event("INFO", "serve", "config_reloaded", "reloaded from disk")
+        res = mask_config(nxt)
+        res["requires_restart"] = [
+            f
+            for f, old_v, new_v in (
+                ("settings.smtp_host", prev.settings.smtp_host, nxt.settings.smtp_host),
+                ("settings.smtp_port", prev.settings.smtp_port, nxt.settings.smtp_port),
+                ("settings.pop3_host", prev.settings.pop3_host, nxt.settings.pop3_host),
+                ("settings.pop3_port", prev.settings.pop3_port, nxt.settings.pop3_port),
+                ("webui.host", prev.webui.host, nxt.webui.host),
+                ("webui.port", prev.webui.port, nxt.webui.port),
+            )
+            if old_v != new_v
+        ]
+        return res
+
+    @app.get("/api/mailboxes", dependencies=[Depends(require_token)])
+    async def get_mailboxes():
+        # Enrich the list with функция / описание from the dedicated DB
+        # table when it is reachable (falls back to empty values otherwise).
+        db_extras: dict[str, dict] = {}
+        users_db = get_users_db()
+        if users_db is not None and users_db.check_connection():
+            try:
+                remote_boxes, _ = users_db.fetch_mailboxes()
+                db_extras = {b["login"]: b for b in remote_boxes}
+            except Exception:
+                db_extras = {}
+        items = []
+        for box in supervisor.config.mailboxes:
+            entries = storage.list_messages(box.login)
+            extra = db_extras.get(box.login, {})
+            items.append(
+                {
+                    "login": box.login,
+                    "func": extra.get("func", ""),
+                    "domain": box.domain,
+                    "has_password": bool(box.password),
+                    "description": extra.get("description", ""),
+                    "letters": len(entries),
+                    "bytes": sum(sz for _, sz in entries),
+                }
+            )
+        return {"mailboxes": items}
+
+    @app.post("/api/mailboxes/sync", dependencies=[Depends(require_token)])
+    async def sync_mailboxes():
+        """Import mailboxes from the DB mailboxes table: create missing locally."""
+        db_cfg = supervisor.config.database
+        new_cfg, report = sync_mailboxes_from_db(
+            db_cfg.url if db_cfg.enabled else "",
+            supervisor.config,
+            connect_timeout=db_cfg.connect_timeout_seconds,
+        )
+        if new_cfg is not None:
+            save_config_atomic(cfg_path, new_cfg)
+            supervisor.apply_config(new_cfg)
+            for item in report["added"]:
+                storage.mailbox_dir(item["login"])
+        report["mailboxes_total"] = len(supervisor.config.mailboxes)
+        logger.log_event(
+            "INFO", "web", "mailboxes_sync",
+            f"table={report['source_table']} connected={report['connected']}"
+            f" added={len(report['added'])} remote={report['total_remote']}",
+        )
+        return report
+
+    @app.get("/api/mailboxes/db-table", dependencies=[Depends(require_token)])
+    async def mailboxes_db_table():
+        """Contents of the table mailboxes are loaded from."""
+        users_db = get_users_db()
+        if users_db is None or not users_db.check_connection():
+            raise HTTPException(status_code=503, detail="Users DB unavailable")
+        if not users_db.ensure_mailboxes_table():
+            raise HTTPException(status_code=503, detail=users_db.reason or "Mailboxes table unavailable")
+        rows = users_db.fetch_table_rows()
+        logger.log_event("INFO", "web", "db_table_viewed", f"table={MAILBOXES_TABLE} rows={len(rows)}")
+        return {"table": MAILBOXES_TABLE, "rows": rows, "count": len(rows)}
+
+    @app.post("/api/mailboxes/import-users", dependencies=[Depends(require_token)])
+    async def import_mailboxes_from_users():
+        """On-request import of mailboxes from the `пользователи` table.
+
+        Fills `mail_server_mailboxes` with rows that are missing there
+        (Name / morion_email / Email_pass), then creates the new mailboxes in
+        the local config.json (same as a regular sync).
+        """
+        users_db = get_users_db()
+        if users_db is None or not users_db.check_connection():
+            raise HTTPException(status_code=503, detail="Users DB unavailable")
+        try:
+            report = users_db.import_from_users()
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Import failed: {exc}")
+        db_cfg = supervisor.config.database
+        new_cfg, sync_report = sync_mailboxes_from_db(
+            db_cfg.url if db_cfg.enabled else "",
+            supervisor.config,
+            connect_timeout=db_cfg.connect_timeout_seconds,
+        )
+        if new_cfg is not None:
+            save_config_atomic(cfg_path, new_cfg)
+            supervisor.apply_config(new_cfg)
+            for item in sync_report["added"]:
+                storage.mailbox_dir(item["login"])
+        report["mailboxes_total"] = len(supervisor.config.mailboxes)
+        logger.log_event(
+            "INFO", "web", "mailboxes_import_users",
+            f"total_users={report['total_users']} imported={len(report['added'])} "
+            f"skipped_existing={report['skipped_existing']} invalid={report['skipped_invalid']}",
+        )
+        return report
+
+    @app.post("/api/mailboxes", status_code=201, dependencies=[Depends(require_token)])
+    async def add_mailbox(payload: dict):
+        try:
+            login = validate_login(payload.get("login"), "login")
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if supervisor.config.mailbox(login) is not None:
+            raise HTTPException(status_code=400, detail=f"duplicate mailbox login: '{login}'")
+        domain = str(payload.get("domain") or "example.local")
+        password = str(payload.get("password") or "")
+        mailbox_func = str(payload.get("func") or "").strip()
+        description = str(payload.get("description") or "").strip()
+        new_box = Mailbox(login=login, password=password, domain=domain)
+        cfg_dict = config_to_dict(supervisor.config)
+        cfg_dict["mailboxes"].append(
+            {"login": new_box.login, "password": new_box.password, "domain": new_box.domain}
+        )
+        nxt = build_config(cfg_dict)
+        save_config_atomic(cfg_path, nxt)
+        supervisor.apply_config(nxt)
+        storage.mailbox_dir(login)
+
+        # Mirror the new mailbox into the dedicated mailboxes table (best
+        # effort) together with its function and description: the DB stays
+        # usable as a source for first start / migration.
+        db_written = False
+        users_db = get_users_db()
+        if users_db is not None:
+            try:
+                db_written = users_db.upsert_mailbox(login, password, domain, mailbox_func, description)
+            except Exception as exc:
+                logger.log_event(
+                    "WARN", "web", "mailbox_db_failed",
+                    f"login={login} err={str(exc)[:120].encode('ascii', 'backslashreplace').decode()}",
+                )
+            else:
+                logger.log_event(
+                    "INFO", "web", "mailbox_db_added" if db_written else "mailbox_db_exists",
+                    f"login={login}",
+                )
+
+        logger.log_event("INFO", "web", "mailbox_added", f"login={login}")
+        return {
+            "login": login,
+            "func": mailbox_func,
+            "domain": domain,
+            "has_password": bool(password),
+            "description": description,
+            "letters": 0,
+            "bytes": 0,
+            "db_written": db_written,
+        }
+
+    @app.get("/api/mailboxes/{login}/messages", dependencies=[Depends(require_token)])
+    async def get_mailbox_messages(login: str):
+        target = login.lower()
+        if supervisor.config.mailbox(target) is None:
+            raise HTTPException(status_code=404, detail="Mailbox not found")
+        messages = []
+        for uid, size in storage.list_messages(target):
+            raw = storage.get_message(target, uid) or b""
+            subj, body = extract_subject_and_body(raw)
+            messages.append(
+                {
+                    "uid": str(uid),
+                    "mailbox": target,
+                    "size": size,
+                    "subject": subj or "(без темы)",
+                    "bodyPreview": body[:240],
+                }
+            )
+        return {"mailbox": target, "messages": messages}
+
+    @app.delete("/api/mailboxes/{login}", dependencies=[Depends(require_token)])
+    async def delete_mailbox(
+        login: str,
+        archive: bool = True,
+        payload: dict | None = Body(default=None),
+    ):
+        target = login.lower()
+        if supervisor.config.mailbox(target) is None:
+            raise HTTPException(status_code=404, detail="Mailbox not found")
+        if not archive:
+            confirm = (payload or {}).get("confirm")
+            if confirm not in ("DELETE", target):
+                raise HTTPException(status_code=400, detail="Confirmation required")
+        else:
+            archiver.create_archive(
+                storage,
+                supervisor.config.archive.root,
+                [target],
+                mailbox=target,
+                delete_source=True,
+            )
+        box_dir = storage.mailbox_dir(target)
+        if box_dir.exists():
+            shutil.rmtree(box_dir)
+        cfg_dict = config_to_dict(supervisor.config)
+        cfg_dict["mailboxes"] = [m for m in cfg_dict["mailboxes"] if m["login"] != target]
+        nxt = build_config(cfg_dict)
+        save_config_atomic(cfg_path, nxt)
+        supervisor.apply_config(nxt)
+        logger.log_event("INFO", "web", "mailbox_deleted", f"login={target} archive={archive}")
+        return {"deleted": target, "archived": archive}
+
+    @app.get("/api/archives", dependencies=[Depends(require_token)])
+    async def get_archives():
+        root = supervisor.config.archive.root
+        return {
+            "archives": archiver.list_archives(root),
+            "meta": {
+                "root": root,
+                "auto_daily_time": supervisor.config.archive.auto_daily_time,
+                "retention_days": supervisor.config.archive.retention_days,
+                "last_auto_archive_at": state_meta["last_auto_archive_at"],
+            },
+        }
+
+    @app.post("/api/archives", status_code=201, dependencies=[Depends(require_token)])
+    async def post_archive(payload: dict):
+        since = (
+            datetime.fromisoformat(payload["since"].replace("Z", "+00:00"))
+            if payload.get("since")
+            else None
+        )
+        until = (
+            datetime.fromisoformat(payload["until"].replace("Z", "+00:00"))
+            if payload.get("until")
+            else None
+        )
+        if since and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        if until and until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        summary = archiver.create_archive(
+            storage,
+            supervisor.config.archive.root,
+            [m.login for m in supervisor.config.mailboxes],
+            mailbox=str(payload.get("mailbox") or "all"),
+            since=since,
+            until=until,
+            delete_source=bool(payload.get("delete_source")),
+        )
+        logger.log_event(
+            "INFO",
+            "archive",
+            "archive_created",
+            f"name={summary['name']} letters={summary['letters']} bytes={summary['size']}",
+        )
+        return summary
+
+    @app.get("/api/archives/{name}", dependencies=[Depends(require_token)])
+    async def download_archive(name: str):
+        try:
+            path = archiver.resolve_archive_path(supervisor.config.archive.root, name)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Archive not found")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Archive not found")
+        logger.log_event("INFO", "web", "archive_downloaded", f"name={name}")
+        return FileResponse(path, filename=name, media_type="application/zip")
+
+    @app.delete("/api/archives/{name}", dependencies=[Depends(require_token)])
+    async def remove_archive(name: str):
+        try:
+            path = archiver.resolve_archive_path(supervisor.config.archive.root, name)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Archive not found")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Archive not found")
+        path.unlink()
+        logger.log_event("INFO", "archive", "archive_deleted", f"name={name}")
+        return {"deleted": name}
+
+    @app.get("/api/logs", dependencies=[Depends(require_token)])
+    async def get_logs(
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        level: str | None = None,
+        component: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        search: str | None = None,
+    ):
+        since_dt = _parse_iso_naive(since)
+        until_dt = _parse_iso_naive(until)
+        items, total = logger.query_logs(
+            limit=limit,
+            offset=offset,
+            level=level,
+            component=component,
+            since=since_dt,
+            until=until_dt,
+            search=search,
+        )
+        return {
+            "items": items,
+            "total": total,
+            "database": {
+                "healthy": logger.healthy,
+                "dropped": logger.dropped,
+                "reason": logger.reason,
+            },
+        }
+
+    @app.get("/api/llm/stats", dependencies=[Depends(require_token)])
+    async def llm_stats():
+        stats = get_llm_stats(logger)
+        stats["enabled"] = supervisor.config.llm.enabled
+        stats["model"] = supervisor.config.llm.model
+        return stats
+
+    @app.get("/api/llm/groups", dependencies=[Depends(require_token)])
+    async def llm_groups(
+        category: str | None = None,
+        min_count: int = 1,
+        severity_min: int = 0,
+        since: str | None = None,
+        until: str | None = None,
+    ):
+        if logger.engine is None:
+            return {"groups": []}
+        stmt = select(
+            mail_llm_class.c.signature,
+            mail_llm_class.c.category,
+            func.count().label("cnt"),
+            func.max(mail_llm_class.c.severity).label("max_severity"),
+            func.max(mail_llm_class.c.ts).label("last_ts"),
+            func.min(mail_llm_class.c.ts).label("first_ts"),
+            func.max(mail_llm_class.c.uid).label("sample_uid"),
+            func.max(mail_llm_class.c.mailbox).label("sample_mailbox"),
+        )
+        if category and category != "all":
+            stmt = stmt.where(mail_llm_class.c.category == category.lower())
+        if severity_min > 0:
+            stmt = stmt.where(mail_llm_class.c.severity >= severity_min)
+        if since:
+            stmt = stmt.where(mail_llm_class.c.ts >= _parse_iso_naive(since))
+        if until:
+            stmt = stmt.where(mail_llm_class.c.ts <= _parse_iso_naive(until))
+        stmt = (
+            stmt.group_by(mail_llm_class.c.signature, mail_llm_class.c.category)
+            .having(func.count() >= min_count)
+            .order_by(func.max(mail_llm_class.c.severity).desc(), func.count().desc())
+        )
+        with logger.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        groups = []
+        for r in rows:
+            sample_subj = r["signature"]
+            try:
+                raw = storage.get_message(str(r["sample_mailbox"]), int(r["sample_uid"]))
+                if raw:
+                    subj, _ = extract_subject_and_body(raw)
+                    if subj:
+                        sample_subj = subj
+            except Exception:
+                pass
+            groups.append(
+                {
+                    "signature": r["signature"],
+                    "category": r["category"],
+                    "count": int(r["cnt"]),
+                    "max_severity": int(r["max_severity"]),
+                    "last_ts": r["last_ts"].isoformat() + "Z",
+                    "first_ts": r["first_ts"].isoformat() + "Z",
+                    "sample_subject": sample_subj,
+                }
+            )
+        return {"groups": groups}
+
+    @app.get("/api/llm/messages", dependencies=[Depends(require_token)])
+    async def llm_messages(
+        category: str | None = None,
+        severity_min: int = 0,
+        mailbox: str | None = None,
+        signature: str | None = None,
+    ):
+        if logger.engine is None:
+            return {"messages": []}
+        stmt = select(mail_llm_class)
+        if category and category != "all":
+            stmt = stmt.where(mail_llm_class.c.category == category.lower())
+        if severity_min > 0:
+            stmt = stmt.where(mail_llm_class.c.severity >= severity_min)
+        if mailbox:
+            stmt = stmt.where(mail_llm_class.c.mailbox == mailbox.lower())
+        if signature:
+            stmt = stmt.where(mail_llm_class.c.signature == signature)
+        stmt = stmt.order_by(mail_llm_class.c.ts.desc()).limit(200)
+        with logger.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        items = []
+        for r in rows:
+            subj = r["signature"]
+            try:
+                raw = storage.get_message(str(r["mailbox"]), int(r["uid"]))
+                if raw:
+                    extracted_subj, _ = extract_subject_and_body(raw)
+                    if extracted_subj:
+                        subj = extracted_subj
+            except Exception:
+                pass
+            items.append(
+                {
+                    "id": r["id"],
+                    "ts": r["ts"].isoformat() + "Z",
+                    "uid": r["uid"],
+                    "mailbox": r["mailbox"],
+                    "subject": subj,
+                    "category": r["category"],
+                    "severity": int(r["severity"]),
+                    "signature": r["signature"],
+                    "summary": r["summary"] or "",
+                    "model": r["model"] or "",
+                }
+            )
+        return {"messages": items}
+
+    @app.post("/api/llm/reclassify", dependencies=[Depends(require_token)])
+    async def llm_reclassify(payload: dict | None = Body(default=None)):
+        if logger.engine is None:
+            return {"processed": 0, "updated": 0}
+        body = payload or {}
+        stmt = select(mail_llm_class).where(mail_llm_class.c.category == "unknown")
+        if body.get("mailbox"):
+            stmt = stmt.where(mail_llm_class.c.mailbox == str(body["mailbox"]).lower())
+        if body.get("since"):
+            stmt = stmt.where(mail_llm_class.c.ts >= _parse_iso_naive(str(body["since"])))
+
+        with logger.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+
+        llm_cfg = supervisor.config.llm
+        client = LlmClient(llm_cfg.base_url, llm_cfg.api_key, llm_cfg.model, llm_cfg.timeout_seconds)
+        updated = 0
+        for r in rows:
+            raw = storage.get_message(str(r["mailbox"]), int(r["uid"]))
+            if not raw:
+                continue
+            subj, text = extract_subject_and_body(raw)
+            snippet = f"{subj}\n{text}".strip()[: llm_cfg.max_text_length]
+            res = await client.classify(snippet)
+            with logger.engine.begin() as conn:
+                conn.execute(
+                    mail_llm_class.update()
+                    .where(mail_llm_class.c.id == r["id"])
+                    .values(
+                        ts=datetime.now(timezone.utc).replace(tzinfo=None),
+                        category=res["category"],
+                        severity=res["severity"],
+                        signature=res["signature"],
+                        summary=res["summary"],
+                        model=res["model"],
+                    )
+                )
+            if res["category"] != "unknown":
+                updated += 1
+        logger.log_event("INFO", "web", "llm_reclassify", f"processed={len(rows)} updated={updated}")
+        return {"processed": len(rows), "updated": updated}
+
+    @app.websocket("/ws/logs")
+    async def ws_logs(websocket: WebSocket):
+        token = websocket.headers.get("x-admin-token") or websocket.query_params.get("token")
+        if not ws_token_ok(token):
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[dict] = asyncio.Queue()
+
+        def on_event(wire: dict) -> None:
+            loop.call_soon_threadsafe(q.put_nowait, wire)
+
+        unsub = logger.add_ws_listener(on_event)
+        try:
+            recent, _ = logger.query_logs(limit=50)
+            await websocket.send_json({"type": "snapshot", "items": list(reversed(recent))})
+            while True:
+                item = await q.get()
+                await websocket.send_json({"type": "log", "record": item})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            unsub()
+
+    return app
