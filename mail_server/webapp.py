@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
@@ -40,6 +40,14 @@ from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerConflictError, ServerSupervisor
 
 APP_VERSION = "1.0.0"
+
+# Brute-force protection for the login endpoint (attempts per minute per IP).
+_LOGIN_MAX_PER_MINUTE = 8
+
+
+def _same_secret(given: str, expected: str) -> bool:
+    """Constant-time comparison of two secrets (any UTF-8 content)."""
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _parse_iso_naive(val: str | None) -> datetime | None:
@@ -98,13 +106,26 @@ def create_app(
     def session_secret() -> str:
         return f"{supervisor.config.webui.admin_password}|{supervisor.config.database.url}"
 
+    login_attempts: dict[str, list[float]] = {}
+
+    def login_rate_ok(ip: str) -> bool:
+        """True when fewer than _LOGIN_MAX_PER_MINUTE attempts in the last minute."""
+        now = time.monotonic()
+        recent = [t for t in login_attempts.get(ip, []) if now - t < 60.0]
+        if len(recent) >= _LOGIN_MAX_PER_MINUTE:
+            login_attempts[ip] = recent
+            return False
+        recent.append(now)
+        login_attempts[ip] = recent
+        return True
+
     def require_token(x_admin_token: str | None = Header(default=None)) -> None:
         from mail_server import console as _console
         mode = auth_mode()
         if mode == "none":
             return
         admin_pw = supervisor.config.webui.admin_password
-        if admin_pw and x_admin_token == admin_pw:
+        if admin_pw and x_admin_token is not None and _same_secret(x_admin_token, admin_pw):
             return
         session = verify_session_token(x_admin_token, session_secret())
         if session is not None:
@@ -120,7 +141,7 @@ def create_app(
         if auth_mode() == "none":
             return True
         admin_pw = supervisor.config.webui.admin_password
-        if admin_pw and token == admin_pw:
+        if admin_pw and token and _same_secret(token, admin_pw):
             return True
         return verify_session_token(token, session_secret()) is not None
 
@@ -174,8 +195,17 @@ def create_app(
         return RedirectResponse(url="/static/index.html")
 
     @app.post("/api/auth/login")
-    async def auth_login(payload: dict):
+    async def auth_login(request: Request, payload: dict):
         from mail_server import console as _console
+
+        ip = request.client.host if request.client else "unknown"
+        if not login_rate_ok(ip):
+            _console.warn(f"web: auth/login rate limited ip={ip}")
+            logger.log_event("WARN", "web", "auth_rate_limited", f"ip={ip}")
+            raise HTTPException(
+                status_code=429,
+                detail="Too many login attempts — wait a minute",
+            )
 
         username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "")
@@ -220,7 +250,7 @@ def create_app(
             pwd_ok = (
                 bool(password)
                 and bool(admin_cfg.admin_password)
-                and hmac.compare_digest(password, admin_cfg.admin_password)
+                and _same_secret(password, admin_cfg.admin_password)
             )
             _console.log(
                 f"web: auth/login local check user_match={user_ok} "

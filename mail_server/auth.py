@@ -15,7 +15,9 @@ TOKEN_TTL_SECONDS = 12 * 3600
 
 
 def make_session_token(username: str, role: str, secret: str, ttl: int = TOKEN_TTL_SECONDS) -> str:
-    expires = int(time.time()) + max(60, int(ttl))
+    # Negative ttl produces an already-expired token (used by tests); the
+    # expiry check happens in verify_session_token, not here.
+    expires = int(time.time()) + int(ttl)
     payload = f"{username}|{role}|{expires}"
     signature = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}|{signature}"
