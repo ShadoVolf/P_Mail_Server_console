@@ -2,10 +2,11 @@
 
 The external DB is used only as a source for two things:
 
-1. First start / migration: mailboxes (login / password) are read from the
-   dedicated `mail_server_mailboxes` table (created automatically; seeded from
-   `пользователи` when empty) and missing ones are created in the local
-   config.json. Day-to-day operation always uses the local config.
+1. Mailboxes: the dedicated `mail_server_mailboxes` table (created
+   automatically; structure: имя ящика / функция / домен / пароль /
+   описание). Importing rows from `пользователи` happens ONLY on explicit
+   request (POST /api/mailboxes/import-users). Day-to-day operation always
+   uses the local config.
 2. Web console authorization: users are authenticated against `пользователи`;
    access is granted when their Role references a `users_roles_id` row named
    "Администратор", or when their role has a `users_roles_data` row with
@@ -22,7 +23,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import MetaData, Table, Column, DateTime, Integer, String, create_engine, func, or_, select
+from sqlalchemy import MetaData, Table, Column, DateTime, Integer, String, create_engine, func, inspect as sa_inspect, or_, select
 from sqlalchemy.engine import Engine
 
 from mail_server import console
@@ -30,8 +31,12 @@ from mail_server.config import Mailbox, validate_login
 
 DEFAULT_DOMAIN = "example.local"
 
-# Dedicated table for mailbox loading (NOT `пользователи`): auto-created on
-# first sync, seeded from `пользователи` when it is still empty.
+# Dedicated table for mailbox loading (NOT `пользователи`). Structure per the
+# requirements: имя ящика (login) / функция (func) / домен (domain) / пароль
+# (password) / описание (description); service columns are kept as well.
+# Auto-created on first sync; existing tables get the new func / description
+# columns through ALTER TABLE. Import from `пользователи` runs only on
+# explicit request.
 MAILBOXES_TABLE = "mail_server_mailboxes"
 
 # Authorization: allowed roles and the per-role web permission.
@@ -78,9 +83,11 @@ mailboxes_table = Table(
     MAILBOXES_TABLE,
     mailboxes_metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("login", String(64), nullable=False, unique=True),
+    Column("login", String(64), nullable=False, unique=True),          # имя ящика
+    Column("func", String(100)),                                        # функция ящика
     Column("domain", String(100), nullable=False, server_default="example.local"),
     Column("password", String(64)),
+    Column("description", String(255)),                                 # описание
     Column("email", String(150)),
     Column("enabled", Integer, nullable=False, server_default="1"),
     Column("created_at", DateTime),
@@ -90,6 +97,13 @@ mailboxes_table = Table(
 )
 
 CHECK_INTERVAL_SECONDS = 30.0
+
+
+def _quote_ident(engine: Engine, name: str) -> str:
+    """Dialect-aware identifier quoting for hand-written ALTER statements."""
+    if engine.dialect.name in ("mysql", "mariadb"):
+        return f"`{name}`"
+    return f'"{name}"'
 
 
 class UsersDb:
@@ -178,58 +192,92 @@ class UsersDb:
         return login, domain
 
     def ensure_mailboxes_table(self) -> bool:
-        """Create the dedicated mailboxes table when it does not exist yet."""
+        """Create the dedicated mailboxes table when it does not exist yet.
+
+        Existing tables created by older versions are migrated in place:
+        missing `func` / `description` columns are added with ALTER TABLE.
+        """
         if not self.check_connection():
             return False
         try:
-            mailboxes_metadata.create_all(self._get_engine())
+            engine = self._get_engine()
+            mailboxes_metadata.create_all(engine)
+            with engine.connect() as conn:
+                existing = {c["name"] for c in sa_inspect(conn).get_columns(MAILBOXES_TABLE)}
+            missing: list[tuple[str, str]] = []
+            if "func" not in existing:
+                missing.append(("func", "VARCHAR(100)"))
+            if "description" not in existing:
+                missing.append(("description", "VARCHAR(255)"))
+            if missing:
+                qt = _quote_ident(engine, MAILBOXES_TABLE)
+                with engine.begin() as conn:
+                    for col, coltype in missing:
+                        conn.exec_driver_sql(
+                            f"ALTER TABLE {qt} ADD COLUMN {_quote_ident(engine, col)} {coltype}"
+                        )
+                console.log(
+                    f"db: {MAILBOXES_TABLE} migrated: added columns "
+                    + ", ".join(col for col, _ in missing)
+                )
             return True
         except Exception as exc:
             self.reason = str(exc)
             console.warn(f"db: cannot ensure {MAILBOXES_TABLE} ({self.reason[:80]})")
             return False
 
-    def seed_from_users_if_empty(self) -> int:
-        """Pre-fill the mailboxes table from `пользователи` when it is empty.
+    def import_from_users(self) -> dict:
+        """On-request import: add rows from `пользователи` missing in the table.
 
-        Keeps the original first-start behaviour: morion_email / Email_pass
-        rows become mailbox rows with source='import'. Returns the count of
-        inserted rows (0 when the table already has data).
+        Runs only when the operator asks for it (button / API call).
+        `Name` / `morion_email` become login / domain, `Email_pass` becomes
+        the password (source = 'import'). Rows whose login already exists are
+        skipped. Returns a report dict.
         """
         engine = self._get_engine()
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        inserted = 0
+        report: dict = {
+            "added": [],
+            "skipped_existing": 0,
+            "skipped_invalid": 0,
+            "total_users": 0,
+        }
         with engine.begin() as conn:
-            total = conn.execute(select(func.count()).select_from(mailboxes_table)).scalar() or 0
-            if total:
-                return 0
+            existing = {row[0] for row in conn.execute(select(mailboxes_table.c.login))}
             rows = conn.execute(
                 select(users_table.c.Name, users_table.c.morion_email, users_table.c.Email_pass)
             ).mappings().all()
+            report["total_users"] = len(rows)
             seen: set[str] = set()
             for row in rows:
                 derived = self._derive_login_domain(row["Name"] or "", row["morion_email"] or "")
                 if derived is None:
+                    report["skipped_invalid"] += 1
                     continue
                 login, domain = derived
-                if login in seen:
+                if login in existing or login in seen:
+                    report["skipped_existing"] += 1
                     continue
                 seen.add(login)
+                email = (row["morion_email"] or "").strip()
                 conn.execute(
                     mailboxes_table.insert().values(
                         login=login,
                         domain=domain,
                         password=(row["Email_pass"] or "").strip() or None,
-                        email=(row["morion_email"] or "").strip() or None,
+                        email=email or None,
                         enabled=1,
                         created_at=now,
                         source="import",
                     )
                 )
-                inserted += 1
-        if inserted:
-            console.log(f"db: seeded {MAILBOXES_TABLE} from 'пользователи': {inserted} rows")
-        return inserted
+                report["added"].append({"login": login, "domain": domain, "email": email})
+        if report["added"]:
+            console.log(
+                f"db: import from 'пользователи' into {MAILBOXES_TABLE}: "
+                f"{len(report['added'])} rows (on request)"
+            )
+        return report
 
     def fetch_mailboxes(self) -> tuple[list[dict], int]:
         """Return (mailboxes, skipped) from the dedicated mailboxes table."""
@@ -237,8 +285,10 @@ class UsersDb:
             return [], 0
         stmt = select(
             mailboxes_table.c.login,
+            mailboxes_table.c.func,
             mailboxes_table.c.domain,
             mailboxes_table.c.password,
+            mailboxes_table.c.description,
             mailboxes_table.c.email,
         ).where(or_(mailboxes_table.c.enabled.is_(None), mailboxes_table.c.enabled != 0))
         boxes: list[dict] = []
@@ -266,8 +316,10 @@ class UsersDb:
             boxes.append(
                 {
                     "login": login,
+                    "func": (row["func"] or "").strip(),
                     "domain": (row["domain"] or DEFAULT_DOMAIN).strip().lower() or DEFAULT_DOMAIN,
                     "password": (row["password"] or "").strip(),
+                    "description": (row["description"] or "").strip(),
                     "email": (row["email"] or "").strip(),
                 }
             )
@@ -279,8 +331,10 @@ class UsersDb:
             select(
                 mailboxes_table.c.id,
                 mailboxes_table.c.login,
+                mailboxes_table.c.func,
                 mailboxes_table.c.domain,
                 mailboxes_table.c.password,
+                mailboxes_table.c.description,
                 mailboxes_table.c.email,
                 mailboxes_table.c.enabled,
                 mailboxes_table.c.created_at,
@@ -298,8 +352,10 @@ class UsersDb:
                 {
                     "id": int(r["id"]),
                     "login": r["login"] or "",
+                    "func": r["func"] or "",
                     "domain": r["domain"] or "",
                     "password": r["password"] or "",
+                    "description": r["description"] or "",
                     "email": r["email"] or "",
                     "enabled": bool(r["enabled"] is None or r["enabled"] != 0),
                     "created_at": created.isoformat() + "Z" if isinstance(created, datetime) else str(created or ""),
@@ -308,11 +364,21 @@ class UsersDb:
             )
         return items
 
-    def upsert_mailbox(self, login: str, password: str, domain: str) -> bool:
+    def upsert_mailbox(
+        self,
+        login: str,
+        password: str,
+        domain: str,
+        func: str = "",
+        description: str = "",
+    ) -> bool:
         """Insert the mailbox into the dedicated table when it does not exist.
 
-        Returns True when a row was inserted, False when the login already
-        exists. Raises on database errors; callers must handle them.
+        New mailboxes are added here with their функция / описание. When the
+        login already exists the row is kept, but non-empty func / description
+        values update the existing row. Returns True when a row was inserted,
+        False when the login already existed. Raises on database errors;
+        callers must handle them.
         """
         if not self.ensure_mailboxes_table():
             raise RuntimeError(self.reason or "users db unavailable")
@@ -321,12 +387,19 @@ class UsersDb:
         with engine.begin() as conn:
             existing = conn.execute(stmt).first()
             if existing is not None:
+                updates = {k: v for k, v in {"func": func, "description": description}.items() if v}
+                if updates:
+                    conn.execute(
+                        mailboxes_table.update().where(mailboxes_table.c.login == login).values(**updates)
+                    )
                 return False
             conn.execute(
                 mailboxes_table.insert().values(
                     login=login,
+                    func=func or None,
                     domain=domain,
                     password=password or None,
+                    description=description or None,
                     email=f"{login}@{domain}",
                     enabled=1,
                     created_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -471,6 +544,10 @@ def sync_mailboxes_from_db(
 ) -> tuple[object | None, dict]:
     """Create local mailboxes that exist in `mail_server_mailboxes` but not in config.
 
+    Only the dedicated table is read here. Importing rows from `пользователи`
+    into `mail_server_mailboxes` is a separate on-request operation
+    (UsersDb.import_from_users / POST /api/mailboxes/import-users).
+
     Returns (new_config, report). new_config is None when nothing changed or
     when there is no connection. The caller is responsible for saving the new
     config and applying it to the supervisor.
@@ -482,7 +559,6 @@ def sync_mailboxes_from_db(
         "skipped_invalid": 0,
         "total_remote": 0,
         "source_table": MAILBOXES_TABLE,
-        "seeded_from_users": 0,
     }
     if not db_url:
         report["reason"] = "database url is empty"
@@ -498,7 +574,6 @@ def sync_mailboxes_from_db(
         report["reason"] = users_db.reason or f"cannot ensure table {MAILBOXES_TABLE}"
         return None, report
     report["connected"] = True
-    report["seeded_from_users"] = users_db.seed_from_users_if_empty()
     remote, skipped = users_db.fetch_mailboxes()
     report["total_remote"] = len(remote)
     report["skipped_invalid"] = skipped
