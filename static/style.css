@@ -198,6 +198,38 @@ tr:hover td { background: rgba(255, 255, 255, 0.02); }
   align-items: baseline;
 }
 
+/* Телеметрия системы (главный экран) */
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px 24px;
+}
+.telemetry-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.telemetry-head .mono { color: var(--text); font-weight: 600; }
+.meter {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--green);
+  transition: width 300ms ease;
+}
+.meter-fill.warn { background: var(--amber); }
+.meter-fill.err { background: var(--red); }
+
 .toast-stack {
   position: fixed;
   right: 16px;

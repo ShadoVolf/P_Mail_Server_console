@@ -20,6 +20,7 @@
   const state = {
     route: "status",
     status: null,
+    metrics: null,
     authRequired: true,
     liveLogs: [],
     wsConnected: false,
@@ -289,6 +290,12 @@
       updatePowerButton();
       const statusData = await api("/api/status");
       state.status = statusData;
+      // Telemetry is optional and public; a failure must not break the status.
+      try {
+        state.metrics = await api("/api/metrics");
+      } catch (_) {
+        state.metrics = null;
+      }
       updatePowerButton();
       if (state.route === "status") renderStatus();
     } catch (_) {
@@ -328,8 +335,49 @@
     );
   }
 
+  function telemetryBar(label, percent, sub) {
+    const v = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    const cls = v >= 85 ? "err" : v >= 60 ? "warn" : "";
+    return `
+      <div class="telemetry-item">
+        <div class="telemetry-head">
+          <span>${esc(label)}</span>
+          <span class="mono ${cls}">${v}%</span>
+        </div>
+        <div class="meter"><div class="meter-fill ${cls}" style="width:${v}%"></div></div>
+        ${sub ? `<div class="stat-sub mono">${esc(sub)}</div>` : ""}
+      </div>`;
+  }
+
+  function telemetryBody(m) {
+    const mem = m.memory || {};
+    const disk = m.disk || {};
+    const proc = m.process || {};
+    const swap = m.swap || {};
+    const cores = m.cpu && m.cpu.cores ? m.cpu.cores + " ядер" : "";
+    const perCore = m.cpu && Array.isArray(m.cpu.per_core)
+      ? m.cpu.per_core.map((v, i) => i + ": " + Math.round(v) + "%").join(" · ")
+      : "";
+    const cpuSub = [cores, perCore].filter(Boolean).join(" · ");
+    return `
+      <div class="panel-body telemetry-grid">
+        ${telemetryBar("Процессор", m.cpu ? m.cpu.percent : 0, cpuSub)}
+        ${telemetryBar("Оперативная память", mem.percent, fmtBytes(mem.used || 0) + " из " + fmtBytes(mem.total || 0))}
+        ${swap.total ? telemetryBar("Файл подкачки", swap.percent, fmtBytes(swap.used || 0) + " из " + fmtBytes(swap.total || 0)) : ""}
+        ${disk.total ? telemetryBar("Диск (хранилище писем)", disk.percent, fmtBytes(disk.used || 0) + " занято · свободно " + fmtBytes(disk.free || 0)) : ""}
+        <div class="telemetry-item">
+          <div class="telemetry-head">
+            <span>Процесс сервера</span>
+            <span class="mono ok">${fmtBytes(proc.rss || 0)} RAM</span>
+          </div>
+          <div class="stat-sub">Потоков: ${proc.threads != null ? proc.threads : "—"} · консоль работает ${m.uptime != null ? m.uptime : 0} с</div>
+        </div>
+      </div>`;
+  }
+
   function renderStatus() {
     const s = state.status;
+    const m = state.metrics;
     const boxes = s ? s.storage.mailboxes : [];
     const totalLetters = boxes.reduce((a, b) => a + b.letters, 0);
     const totalBytes = boxes.reduce((a, b) => a + b.bytes, 0);
@@ -387,6 +435,15 @@
             <div class="stat-sub mono">${fmtBytes(totalBytes)}</div>
           </div>
         </div>
+      </section>
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Телеметрия системы</h2>
+          <span class="muted">${m && m.available ? "обновляется каждые 5 с" : m ? "нет psutil" : "—"}</span>
+        </div>
+        ${m && m.available
+          ? telemetryBody(m)
+          : '<div class="panel-body muted">Телеметрия недоступна: установите psutil (pip install psutil) и перезапустите сервер.</div>'}
       </section>
       <section class="panel">
         <div class="panel-header">

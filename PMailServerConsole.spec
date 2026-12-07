@@ -95,6 +95,8 @@ hiddenimports = [
     # even if the extras are resolved only at runtime
     "websockets",
     "httptools",
+    # system telemetry of the web console (optional at runtime)
+    "psutil",
     # runtime dependencies
     "aiosmtpd",
     "aiosmtpd.smtp",

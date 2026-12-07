@@ -14,6 +14,14 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 
+# Optional system telemetry for the web dashboard (CPU/RAM/disk). The
+# console works without psutil: /api/metrics then reports available=false
+# and the dashboard shows a hint instead of numbers.
+try:
+    import psutil
+except ImportError:  # pragma: no cover - optional dependency
+    psutil = None
+
 from mail_server import archiver
 from mail_server.auth import make_session_token, verify_session_token
 from mail_server.config import (
@@ -69,6 +77,15 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="P Mail Server Console", version=APP_VERSION)
     boot_time = time.monotonic()
+    # Prime the CPU counter: psutil.cpu_percent(interval=None) measures the
+    # usage since the PREVIOUS call, so without priming the first values
+    # (overall and per core) would be 0.0.
+    if psutil is not None:
+        try:
+            psutil.cpu_percent(interval=None)
+            psutil.cpu_percent(interval=None, percpu=True)
+        except Exception:
+            pass
     cfg_path = Path(config_path)
     static_dir = Path(__file__).resolve().parent.parent / "static"
     state_meta: dict[str, str | None] = {"last_auto_archive_at": None}
@@ -310,6 +327,58 @@ def create_app(
             "dropped": logger.dropped,
             "reason": logger.reason,
         }
+        return data
+
+    @app.get("/api/metrics")
+    async def get_metrics():
+        # Public read-only system telemetry for the main dashboard, same idea
+        # as the RocketBot console: CPU (overall + per core), RAM, swap, the
+        # mail storage disk and the server process itself. Requires psutil.
+        data: dict = {
+            "available": psutil is not None,
+            "version": APP_VERSION,
+            "uptime": int(time.monotonic() - boot_time),
+        }
+        if psutil is None:
+            return data
+        try:
+            data["cpu"] = {
+                "percent": psutil.cpu_percent(interval=None),
+                "per_core": psutil.cpu_percent(interval=None, percpu=True),
+                "cores": psutil.cpu_count() or 0,
+            }
+            mem = psutil.virtual_memory()
+            data["memory"] = {
+                "total": mem.total,
+                "used": mem.used,
+                "available": mem.available,
+                "percent": mem.percent,
+            }
+            try:
+                swap = psutil.swap_memory()
+                data["swap"] = {"total": swap.total, "used": swap.used, "percent": swap.percent}
+            except Exception:
+                pass
+            try:
+                disk = psutil.disk_usage(str(supervisor.storage.root))
+                data["disk"] = {
+                    "path": str(supervisor.storage.root),
+                    "total": disk.total,
+                    "used": disk.used,
+                    "free": disk.free,
+                    "percent": disk.percent,
+                }
+            except Exception:
+                pass
+            proc = psutil.Process()
+            with proc.oneshot():
+                data["process"] = {
+                    "rss": proc.memory_info().rss,
+                    "threads": proc.num_threads(),
+                }
+        except Exception as exc:  # telemetry must never break the dashboard
+            data["available"] = False
+            data["error"] = str(exc)
         return data
 
     @app.post("/api/server/start", dependencies=[Depends(require_token)])
