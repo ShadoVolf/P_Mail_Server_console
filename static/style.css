@@ -238,6 +238,29 @@ tr:hover td { background: rgba(255, 255, 255, 0.02); }
 }
 .modal-footer { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
 
+/* Окно авторизации (как в RocketChat Bot) */
+.login-modal {
+  max-width: 360px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: visible;
+}
+.modal-title { font-size: 16px; font-weight: 700; }
+.modal-hint { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.login-error {
+  color: #fca5a5;
+  font-size: 13px;
+  line-height: 1.4;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid var(--red);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.login-modal .field { margin-bottom: 0; }
+
 @media (max-width: 820px) {
   .shell { flex-direction: column; }
   .sidebar { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); }
