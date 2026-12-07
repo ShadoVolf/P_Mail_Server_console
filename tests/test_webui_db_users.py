@@ -7,6 +7,7 @@ from mail_server.auth import make_session_token, verify_session_token
 from mail_server.config import build_config, save_config_atomic
 from mail_server.db_log import DbLogger
 from mail_server.db_users import MAILBOXES_TABLE, sync_mailboxes_from_db
+from sqlalchemy import inspect as sa_inspect
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerSupervisor
 from mail_server.webapp import create_app
@@ -109,9 +110,15 @@ def test_mailboxes_table_roundtrip(tmp_path):
         )
 
     assert db.check_connection() is True
-    # First seed fills the dedicated table from `пользователи`, second is a no-op.
-    assert db.seed_from_users_if_empty() == 2
-    assert db.seed_from_users_if_empty() == 0
+    # Import from `пользователи` runs only on request and adds missing rows;
+    # a second call is a no-op (all rows already exist).
+    first = db.import_from_users()
+    assert len(first["added"]) == 2
+    assert first["total_users"] == 2
+    assert first["skipped_existing"] == 0
+    second = db.import_from_users()
+    assert second["added"] == []
+    assert second["skipped_existing"] == 2
 
     boxes, skipped = db.fetch_mailboxes()
     assert skipped == 0
@@ -120,9 +127,13 @@ def test_mailboxes_table_roundtrip(tmp_path):
     assert all(b["domain"] == "corp.local" for b in boxes)
     assert by_login["petrov"]["password"] == "pw1"
     assert by_login["ivanov"]["password"] == ""
+    # Новые поля таблицы читаются и по умолчанию пусты.
+    assert all(b["func"] == "" for b in boxes)
+    assert all(b["description"] == "" for b in boxes)
 
-    # Web-created mailboxes go into the same dedicated table.
-    assert db.upsert_mailbox("newbox", "secret", "example.local") is True
+    # Web-created mailboxes go into the same dedicated table — together
+    # with their функция / описание.
+    assert db.upsert_mailbox("newbox", "secret", "example.local", "приём отчётов", "робот-ящик") is True
     assert db.upsert_mailbox("newbox", "secret", "example.local") is False
 
     rows = db.fetch_table_rows()
@@ -131,6 +142,101 @@ def test_mailboxes_table_roundtrip(tmp_path):
     assert sources["newbox"] == "web"
     assert sources["petrov"] == "import"
     assert all(r["enabled"] for r in rows)
+    by_login_rows = {r["login"]: r for r in rows}
+    assert by_login_rows["newbox"]["func"] == "приём отчётов"
+    assert by_login_rows["newbox"]["description"] == "робот-ящик"
+    # Repeated upsert with new func/description updates the existing row.
+    assert db.upsert_mailbox("newbox", "secret", "example.local", "", "новое описание") is False
+    rows_after = {r["login"]: r for r in db.fetch_table_rows()}
+    assert rows_after["newbox"]["description"] == "новое описание"
+
+
+def test_sync_never_seeds_from_users_but_import_does(tmp_path, monkeypatch):
+    """Экспорт ящиков из «пользователи» — только по запросу.
+
+    sync_mailboxes_from_db читает только mail_server_mailboxes и не
+    заполняет её из «пользователи» автоматически; заполнение выполняет
+    UsersDb.import_from_users по явному запросу. UsersDb подменяется на
+    sqlite-экземпляр, чтобы обойти mysql-ограничение синхронизации.
+    """
+    import mail_server.db_users as dbu
+    from mail_server.db_users import (
+        UsersDb,
+        mailboxes_metadata,
+        metadata as users_metadata,
+        users_table,
+    )
+
+    url = f"sqlite:///{tmp_path}/sync.db"
+    db = UsersDb(url)
+    engine = db._get_engine()
+    users_metadata.create_all(engine)
+    mailboxes_metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            users_table.insert().values(
+                Name="petrov", Email_pass="pw1", morion_email="petrov@corp.local", Role=1
+            )
+        )
+
+    monkeypatch.setattr(dbu, "UsersDb", lambda _url, _timeout: db)
+    cfg = build_config(
+        {
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "database": {"enabled": True, "url": url},
+        }
+    )
+
+    # Sync reads only the (empty) dedicated table: no auto-seeding.
+    new_cfg, report = dbu.sync_mailboxes_from_db("mysql://fake", cfg)
+    assert report["connected"] is True
+    assert report["total_remote"] == 0
+    assert report["added"] == []
+    assert new_cfg is None
+    assert "seeded_from_users" not in report
+
+    # On-request import fills the table from `пользователи`.
+    imported = db.import_from_users()
+    assert [item["login"] for item in imported["added"]] == ["petrov"]
+
+    # Now sync creates the imported mailbox locally.
+    new_cfg, report = dbu.sync_mailboxes_from_db("mysql://fake", cfg)
+    assert [item["login"] for item in report["added"]] == ["petrov"]
+    assert new_cfg is not None
+    assert [b.login for b in new_cfg.mailboxes] == ["alice", "petrov"]
+
+
+def test_ensure_mailboxes_table_migrates_old_columns(tmp_path):
+    """Старая таблица без func/description мигрируется автоматически."""
+    from mail_server.db_users import (
+        MAILBOXES_TABLE as TABLE,
+        UsersDb,
+        metadata as users_metadata,
+    )
+
+    url = f"sqlite:///{tmp_path}/old.db"
+    db = UsersDb(url)
+    engine = db._get_engine()
+    users_metadata.create_all(engine)
+    # Old-shape table (before func / description existed).
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            f"CREATE TABLE {TABLE} (id INTEGER PRIMARY KEY, login VARCHAR(64) UNIQUE, "
+            "domain VARCHAR(100) NOT NULL DEFAULT 'example.local', password VARCHAR(64), "
+            "email VARCHAR(150), enabled INTEGER DEFAULT 1, created_at DATETIME, "
+            "source VARCHAR(16) DEFAULT 'web')"
+        )
+
+    assert db.ensure_mailboxes_table() is True
+    with engine.connect() as conn:
+        columns = {c["name"] for c in sa_inspect(conn).get_columns(TABLE)}
+    assert {"func", "description"} <= columns
+    # The migrated table is fully usable.
+    assert db.upsert_mailbox("migrated", "pw", "example.local", "функция", "описание") is True
+    rows = db.fetch_table_rows()
+    assert rows[0]["func"] == "функция"
+    assert rows[0]["description"] == "описание"
+    assert db.check_connection() is True
 
 
 @pytest.mark.asyncio
@@ -160,5 +266,9 @@ async def test_sync_endpoint_reports_no_connection(tmp_path):
             # Viewing the source table requires a DB connection.
             unavailable = await client.get("/api/mailboxes/db-table")
             assert unavailable.status_code == 503
+
+            # Importing from `пользователи` also requires a DB connection.
+            import_no_db = await client.post("/api/mailboxes/import-users")
+            assert import_no_db.status_code == 503
     finally:
         logger.shutdown()

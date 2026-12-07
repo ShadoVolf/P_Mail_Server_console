@@ -117,6 +117,54 @@ def test_admin_login_config_still_supported():
     assert cfg.webui.admin_login == "supervisor"
 
 
+def test_webui_auth_enabled_config():
+    # По умолчанию авторизация включена.
+    cfg = build_config(
+        {
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "webui": {},
+        }
+    )
+    assert cfg.webui.auth_enabled is True
+
+    cfg_off = build_config(
+        {
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "webui": {"auth_enabled": False},
+        }
+    )
+    assert cfg_off.webui.auth_enabled is False
+
+    with pytest.raises(ConfigError):
+        build_config({"webui": {"auth_enabled": "yes"}})
+
+
+@pytest.mark.asyncio
+async def test_auth_enabled_false_opens_all_endpoints(tmp_path):
+    """webui.auth_enabled = false — вкл/откл авторизации при входе."""
+    app, logger = _make_app(tmp_path, {"auth_enabled": False, "admin_password": "sekret"})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Login reports the disabled mode even though a password is set.
+            login = await client.post("/api/auth/login", json={"username": "admin", "password": "whatever"})
+            assert login.status_code == 200
+            assert login.json()["mode"] == "none"
+            assert login.json()["auth_disabled"] is True
+
+            # Protected endpoints are open without any token.
+            assert (await client.get("/api/mailboxes")).status_code == 200
+            me = await client.get("/api/auth/me")
+            assert me.status_code == 200
+            assert me.json()["auth_enabled"] is False
+
+            health = await client.get("/api/health")
+            assert health.json()["auth_mode"] == "none"
+            assert health.json()["auth_required"] is False
+            assert health.json()["auth_enabled"] is False
+    finally:
+        logger.shutdown()
+
+
 @pytest.mark.asyncio
 async def test_login_rate_limited_after_8_attempts(tmp_path):
     app, logger = _make_app(tmp_path, {"admin_password": "sekret"})
