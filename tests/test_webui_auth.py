@@ -67,6 +67,30 @@ async def test_login_local_admin_and_session_token(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_login_uses_admin_login_from_config(tmp_path):
+    app, logger = _make_app(tmp_path, {"admin_password": "sekret", "admin_login": "supervisor"})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            wrong_user = await client.post(
+                "/api/auth/login", json={"username": "admin", "password": "sekret"}
+            )
+            assert wrong_user.status_code == 401
+
+            ok = await client.post(
+                "/api/auth/login", json={"username": "SUPERVISOR", "password": "sekret"}
+            )
+            assert ok.status_code == 200
+            body = ok.json()
+            assert body["mode"] == "local"
+            assert body["username"] == "supervisor"
+            assert (
+                await client.get("/api/mailboxes", headers={"X-Admin-Token": body["token"]})
+            ).status_code == 200
+    finally:
+        logger.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_auth_disabled_without_password_and_db(tmp_path):
     app, logger = _make_app(tmp_path, {})
     try:

@@ -143,8 +143,8 @@
          </div>
          <div class="muted" style="font-size:12px;">
            При наличии соединения с БД вход выполняется по таблице «пользователи»
-           (роль «администратор» или другая разрешённая роль), иначе — по паролю
-           администратора (webui.admin_password), пользователь «admin».
+           (роль «администратор» или другая разрешённая роль), иначе — по логину
+           и паролю из config (webui.admin_login / webui.admin_password).
          </div>
        </div>
        <div class="modal-footer">
@@ -710,7 +710,8 @@
             <div class="field"><label><input type="checkbox" id="c-web-en" ${cfg.webui.enabled ? "checked" : ""} /> WebUI включён</label></div>
             <div class="field"><label>Web Host</label><input id="c-web-h" value="${esc(cfg.webui.host)}" /></div>
             <div class="field"><label>Web Port</label><input id="c-web-p" type="number" value="${cfg.webui.port}" /></div>
-            <div class="field"><label>Пароль администратора (X-Admin-Token)</label><input id="c-web-pw" type="password" value="${esc(cfg.webui.admin_password)}" /></div>
+            <div class="field"><label>Логин администратора (webui.admin_login, вход без БД)</label><input id="c-web-login" value="${esc(cfg.webui.admin_login)}" /></div>
+            <div class="field"><label>Пароль администратора (webui.admin_password)</label><input id="c-web-pw" type="password" value="${esc(cfg.webui.admin_password)}" /></div>
           </div>
         </div>
         <div class="panel">
@@ -770,6 +771,7 @@
               enabled: document.getElementById("c-web-en").checked,
               host: document.getElementById("c-web-h").value,
               port: Number(document.getElementById("c-web-p").value),
+              admin_login: document.getElementById("c-web-login").value,
               admin_password: document.getElementById("c-web-pw").value,
             },
             database: {

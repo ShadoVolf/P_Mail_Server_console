@@ -178,13 +178,21 @@ def create_app(
             )
             return {"token": token, "username": user["username"], "role": user["role"], "mode": "db"}
         if mode == "local":
-            admin_pw = supervisor.config.webui.admin_password
-            if username.lower() not in ("admin", "administrator", "администратор") or not password or not hmac.compare_digest(password, admin_pw):
+            # No users DB connection: authorize against webui.admin_login /
+            # webui.admin_password from the local config.
+            admin_cfg = supervisor.config.webui
+            if (
+                not username
+                or username.lower() != admin_cfg.admin_login.lower()
+                or not password
+                or not admin_cfg.admin_password
+                or not hmac.compare_digest(password, admin_cfg.admin_password)
+            ):
                 logger.log_event("WARN", "web", "auth_failed", "src=local")
                 raise HTTPException(status_code=401, detail="Invalid credentials")
-            token = make_session_token(username, "local-admin", session_secret())
+            token = make_session_token(admin_cfg.admin_login, "local-admin", session_secret())
             logger.log_event("INFO", "web", "auth_ok", "src=local")
-            return {"token": token, "username": username, "role": "local-admin", "mode": "local"}
+            return {"token": token, "username": admin_cfg.admin_login, "role": "local-admin", "mode": "local"}
         # Authorization is not configured: keep the API open as before.
         return {"token": "", "username": "", "role": "", "mode": "none"}
 
