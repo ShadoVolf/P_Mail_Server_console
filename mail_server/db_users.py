@@ -378,10 +378,16 @@ class UsersDb:
         the «Администратор» role or with the P_Mail_Server permission
         (users_roles_data: Name = "P_Mail_Server", Status = 1).
         """
+        console.log(f"db: auth start user={username!r} pwd_len={len(password or '')}")
         if not self.check_connection():
+            console.warn(
+                f"db: auth abort - no connection "
+                f"(healthy={self.healthy} reason={self.reason!r})"
+            )
             return None
         username = (username or "").strip()
         if not username:
+            console.warn("db: auth abort - empty username")
             return None
         engine = self._get_engine()
         stmt = (
@@ -390,6 +396,7 @@ class UsersDb:
                 users_table.c.Password,
                 users_table.c.Email_pass,
                 users_table.c.Role,
+                users_table.c.morion_email,
             )
             .where(
                 or_(
@@ -403,24 +410,57 @@ class UsersDb:
             with engine.connect() as conn:
                 row = conn.execute(stmt).mappings().first()
                 if row is None:
+                    console.warn(
+                        f"db: auth fail - user not found in `пользователи` "
+                        f"(matched by Name or morion_email, case-insensitive)"
+                    )
                     return None
+                name = (row["Name"] or "").strip()
+                email = (row["morion_email"] or "").strip()
                 stored = (row["Password"] or "").strip()
                 email_pass = (row["Email_pass"] or "").strip()
-                if password not in (stored, email_pass) or not password:
-                    return None
                 role_id = row["Role"]
-                if not self._role_allowed(conn, role_id):
+                console.log(
+                    f"db: auth user found name={name!r} morion_email={email!r} "
+                    f"role_id={role_id} Password_len={len(stored)} Email_pass_len={len(email_pass)}"
+                )
+                match_password = bool(password) and password == stored
+                match_email_pass = bool(password) and password == email_pass
+                console.log(
+                    f"db: auth password check match_Password={match_password} "
+                    f"match_Email_pass={match_email_pass}"
+                )
+                if not match_password and not match_email_pass:
+                    console.warn(
+                        "db: auth fail - password does not match Password or Email_pass"
+                    )
                     return None
                 role_name = self._role_name(conn, int(role_id)) if role_id is not None else ""
+                is_admin = role_name.lower() == ADMIN_ROLE_NAME.lower()
+                has_perm = self._has_web_permission(conn, role_id) if role_id is not None else False
+                console.log(
+                    f"db: auth role name={role_name!r} is_admin={is_admin} "
+                    f"has_P_Mail_Server={has_perm}"
+                )
+                if not is_admin and not has_perm:
+                    console.warn(
+                        f"db: auth fail - role not allowed "
+                        f"(need role '{ADMIN_ROLE_NAME}' or users_roles_data "
+                        f"Name='{WEB_PERMISSION_NAME}' Status=1)"
+                    )
+                    return None
+            console.log(
+                f"db: auth OK username={name or username!r} role={role_name!r} role_id={role_id}"
+            )
             return {
-                "username": (row["Name"] or username).strip(),
+                "username": (name or username).strip(),
                 "role": role_name,
                 "role_id": int(role_id),
             }
         except Exception as exc:
             self.healthy = False
             self.reason = str(exc)
-            console.warn(f"db: auth check failed ({self.reason[:80]})")
+            console.warn(f"db: auth check failed ({self.reason[:120]})")
             return None
 
 
