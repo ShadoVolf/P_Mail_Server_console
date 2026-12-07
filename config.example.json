@@ -122,6 +122,7 @@
   ],
   "webui": {
     "enabled": true,
+    "auth_enabled": true,
     "host": "127.0.0.1",
     "port": 8089,
     "admin_password": "1234",

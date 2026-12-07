@@ -44,6 +44,27 @@
   <div class="toast-stack" id="toast-stack"></div>
   <div class="modal-backdrop hidden" id="modal-root"></div>
 
+  <!-- Окно авторизации (как в RocketChat Bot): логин + пароль + кнопка «Войти». -->
+  <div class="modal-backdrop hidden" id="login-modal">
+    <form class="modal login-modal" id="login-form" autocomplete="off">
+      <div class="modal-title">Вход в P Mail Server Console</div>
+      <div class="modal-hint" id="login-hint"></div>
+      <div class="field" id="login-user-row">
+        <label for="login-user">Логин</label>
+        <input id="login-user" type="text" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="login-pass">Пароль</label>
+        <input id="login-pass" type="password" autocomplete="current-password" />
+      </div>
+      <div class="login-error hidden" id="login-error"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="btn-login-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary" id="btn-login-submit">Войти</button>
+      </div>
+    </form>
+  </div>
+
   <script src="/static/ws.js"></script>
   <script src="/static/app.js"></script>
 </body>
