@@ -99,13 +99,21 @@ def create_app(
         return f"{supervisor.config.webui.admin_password}|{supervisor.config.database.url}"
 
     def require_token(x_admin_token: str | None = Header(default=None)) -> None:
-        if auth_mode() == "none":
+        from mail_server import console as _console
+        mode = auth_mode()
+        if mode == "none":
             return
         admin_pw = supervisor.config.webui.admin_password
         if admin_pw and x_admin_token == admin_pw:
             return
-        if verify_session_token(x_admin_token, session_secret()) is not None:
+        session = verify_session_token(x_admin_token, session_secret())
+        if session is not None:
             return
+        tok_preview = (x_admin_token or "")[:12] + ("..." if x_admin_token and len(x_admin_token) > 12 else "")
+        _console.warn(
+            f"web: require_token DENIED mode={mode} token_present={bool(x_admin_token)} "
+            f"token_preview={tok_preview!r}"
+        )
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     def ws_token_ok(token: str | None) -> bool:
@@ -167,15 +175,38 @@ def create_app(
 
     @app.post("/api/auth/login")
     async def auth_login(payload: dict):
+        from mail_server import console as _console
+
         username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "")
         mode = auth_mode()
+        db = get_users_db()
+        db_ok = bool(db and db.check_connection())
+        _console.log(
+            f"web: auth/login attempt user={username!r} pwd_len={len(password)} "
+            f"mode={mode} db_enabled={supervisor.config.database.enabled} "
+            f"db_connected={db_ok} "
+            f"db_reason={(db.reason if db else '')!r} "
+            f"has_admin_password={bool(supervisor.config.webui.admin_password)} "
+            f"admin_login={supervisor.config.webui.admin_login!r}"
+        )
         if mode == "db":
             user = get_users_db().authenticate(username, password)
             if user is None:
-                logger.log_event("WARN", "web", "auth_failed", f"src=db user={username[:32].encode('ascii', 'backslashreplace').decode()}")
+                _console.warn(
+                    f"web: auth/login DENIED (db) user={username!r} "
+                    f"— see db: auth lines above for reason"
+                )
+                logger.log_event(
+                    "WARN", "web", "auth_failed",
+                    f"src=db user={username[:32].encode('ascii', 'backslashreplace').decode()}",
+                )
                 raise HTTPException(status_code=401, detail="Invalid credentials or access denied")
             token = make_session_token(user["username"], user["role"], session_secret())
+            _console.log(
+                f"web: auth/login OK (db) username={user['username']!r} "
+                f"role={user['role']!r} role_id={user['role_id']}"
+            )
             logger.log_event(
                 "INFO", "web", "auth_ok",
                 f"src=db role_id={user['role_id']} user_len={len(user['username'])}",
@@ -185,19 +216,26 @@ def create_app(
             # No users DB connection: authorize against webui.admin_login /
             # webui.admin_password from the local config.
             admin_cfg = supervisor.config.webui
-            if (
-                not username
-                or username.lower() != admin_cfg.admin_login.lower()
-                or not password
-                or not admin_cfg.admin_password
-                or not hmac.compare_digest(password, admin_cfg.admin_password)
-            ):
+            user_ok = bool(username) and username.lower() == admin_cfg.admin_login.lower()
+            pwd_ok = (
+                bool(password)
+                and bool(admin_cfg.admin_password)
+                and hmac.compare_digest(password, admin_cfg.admin_password)
+            )
+            _console.log(
+                f"web: auth/login local check user_match={user_ok} "
+                f"password_match={pwd_ok} expected_login={admin_cfg.admin_login!r}"
+            )
+            if not user_ok or not pwd_ok:
+                _console.warn("web: auth/login DENIED (local)")
                 logger.log_event("WARN", "web", "auth_failed", "src=local")
                 raise HTTPException(status_code=401, detail="Invalid credentials")
             token = make_session_token(admin_cfg.admin_login, "local-admin", session_secret())
+            _console.log(f"web: auth/login OK (local) username={admin_cfg.admin_login!r}")
             logger.log_event("INFO", "web", "auth_ok", "src=local")
             return {"token": token, "username": admin_cfg.admin_login, "role": "local-admin", "mode": "local"}
         # Authorization is not configured: keep the API open as before.
+        _console.log("web: auth/login mode=none (no password and no DB) — open access")
         return {"token": "", "username": "", "role": "", "mode": "none"}
 
     @app.get("/api/auth/me", dependencies=[Depends(require_token)])
