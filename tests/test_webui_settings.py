@@ -72,3 +72,50 @@ async def test_settings_masking_validation_and_reload(tmp_path):
             assert reloaded.status_code == 200
     finally:
         logger.shutdown()
+
+
+def _make_app(tmp_path):
+    """Small app fixture reused by the bind-host validation tests."""
+    cfg = build_config(
+        {
+            "settings": {"storage_root": str(tmp_path / "mail")},
+            "mailboxes": [{"login": "alice", "password": "secret", "domain": "example.local"}],
+            "webui": {"admin_password": "topsecret"},
+            "database": {"enabled": True, "url": f"sqlite:///{tmp_path / 'db.sqlite'}"},
+        }
+    )
+    cfg_path = tmp_path / "config.json"
+    save_config_atomic(cfg_path, cfg)
+    storage = MailStorage(cfg.settings.storage_root)
+    logger = DbLogger(url=cfg.database.url, enabled=True, write_interval=0.1)
+    sup = ServerSupervisor(cfg, storage, logger=logger)
+    app = create_app(cfg_path, sup, storage, logger)
+    return app, sup, logger, {"X-Admin-Token": "topsecret"}
+
+
+@pytest.mark.asyncio
+async def test_settings_reject_malformed_bind_hosts(tmp_path):
+    """PUT /api/settings refuses hosts that would crash getaddrinfo."""
+    app, _sup, logger, headers = _make_app(tmp_path)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            bad_smtp = await client.put(
+                "/api/settings", headers=headers, json={"settings": {"smtp_host": "0.0.0."}}
+            )
+            assert bad_smtp.status_code == 400
+            assert "settings.smtp_host" in bad_smtp.json()["detail"]
+
+            bad_pop3 = await client.put(
+                "/api/settings", headers=headers, json={"settings": {"pop3_host": "192.168..1"}}
+            )
+            assert bad_pop3.status_code == 400
+            assert "settings.pop3_host" in bad_pop3.json()["detail"]
+
+            # The wildcard itself stays valid: nothing is saved after the
+            # rejected attempts, but a proper 0.0.0.0 goes through.
+            ok = await client.put(
+                "/api/settings", headers=headers, json={"settings": {"smtp_host": "0.0.0.0"}}
+            )
+            assert ok.status_code == 200
+    finally:
+        logger.shutdown()
