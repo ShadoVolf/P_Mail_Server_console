@@ -85,13 +85,21 @@ def test_busy_port_rolls_back_and_websocket_logs_stream(tmp_path):
                 with client.websocket_connect("/ws/logs"):
                     pass
 
-            # Occupy POP3 port to verify rollback on start failure (409)
+            # Occupy POP3 port: the server keeps running with SMTP only
+            # (partial start) and reports the failure in start_errors
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
                 blocker.bind(("127.0.0.1", pop3_port))
                 blocker.listen(1)
                 r_conflict = client.post("/api/server/start", headers=headers)
-                assert r_conflict.status_code == 409
+                assert r_conflict.status_code == 200
+                assert sup.state == "RUNNING"
+                assert sup.smtp_running is True
+                assert sup.pop3_running is False
+                assert any("POP3" in item for item in sup.start_errors)
+                # both services are stopped together afterwards
+                assert client.post("/api/server/stop", headers=headers).status_code == 200
                 assert sup.state == "STOPPED"
+                assert sup.smtp_running is False and sup.pop3_running is False
 
             # Authorized WS receives snapshot and real-time events
             with client.websocket_connect("/ws/logs?token=ws-secret") as ws:
