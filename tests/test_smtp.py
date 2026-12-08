@@ -251,3 +251,68 @@ def test_console_output_ascii_and_reports_delivery(storage, capsys):
     assert any("AUTH ok: login=alice" in line for line in lines)
     assert any("message accepted" in line for line in lines)
     assert any("SMTP stopped" in line for line in lines)
+
+
+# --- malformed / wildcard bind hosts -------------------------------------
+
+
+def _config_with_host(smtp_host: str, port: int):
+    """Config like _config(False, port) but with an explicit smtp_host."""
+    config = build_config(
+        {
+            "settings": {
+                "smtp_host": smtp_host,
+                "smtp_port": port,
+                "smtp_auth_required": False,
+                "pop3_auth_required": True,
+                "storage_root": "mail_storage",
+            },
+            "mailboxes": [
+                {"login": "alice", "password": "", "domain": "example.local"},
+            ],
+        }
+    )
+    return config
+
+
+def test_malformed_host_typo_binds_all_interfaces(storage, capsys):
+    """The typo "0.0.0." must not crash getaddrinfo (errno 11001/Windows).
+
+    It is normalized to the wildcard with a warning; the server then
+    starts, accepts connections over the loopback and reports 0.0.0.0.
+    """
+    server = SMTPServer(_config_with_host("0.0.0.", _free_port()), storage)
+    server.start()
+    try:
+        with smtplib.SMTP("127.0.0.1", server.port) as smtp:
+            smtp.sendmail(
+                "outside@example.com", ["alice@example.local"], MESSAGE
+            )
+        assert server.bound_host == "0.0.0.0"
+    finally:
+        server.stop()
+    out = capsys.readouterr().out.splitlines()
+    assert any("malformed IPv4" in line for line in out)
+    assert any("SMTP listening on 0.0.0.0:" in line for line in out)
+
+
+def test_wildcard_host_starts_and_delivers(storage, capsys):
+    """The literal wildcard 0.0.0.0 starts directly on all interfaces."""
+    server = SMTPServer(_config_with_host("0.0.0.0", _free_port()), storage)
+    server.start()
+    try:
+        with smtplib.SMTP("127.0.0.1", server.port) as smtp:
+            smtp.sendmail(
+                "outside@example.com", ["alice@example.local"], MESSAGE
+            )
+        assert server.bound_host == "0.0.0.0"
+    finally:
+        server.stop()
+    out = capsys.readouterr().out.splitlines()
+    assert any("SMTP listening on 0.0.0.0:" in line for line in out)
+
+
+def test_bound_host_equals_config_host_before_start(storage):
+    """Before the first start the status shows the configured value."""
+    server = SMTPServer(_config_with_host("0.0.0.", _free_port()), storage)
+    assert server.bound_host == "0.0.0."
