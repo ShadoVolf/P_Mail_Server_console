@@ -442,3 +442,48 @@ def test_console_output_ascii_and_redacts_password(storage, capsys):
     assert any("POP3 listening on" in line for line in lines)
     assert any("POP3 cmd" in line and "STAT" in line for line in lines)
     assert any("POP3 stopped" in line for line in lines)
+
+# --- malformed / wildcard bind hosts -------------------------------------
+
+
+def test_malformed_host_typo_binds_all_interfaces(storage, capsys):
+    """The typo "0.0.0." must not crash getaddrinfo (errno 11001/Windows).
+
+    It is normalized to the wildcard with a warning; the server then
+    starts, serves POP3 over the loopback and reports 0.0.0.0.
+    """
+    config = _config(True, _free_port())
+    config = build_config(
+        {
+            "settings": {
+                "smtp_host": HOST,
+                "pop3_host": "0.0.0.",
+                "pop3_port": config.settings.pop3_port,
+                "smtp_auth_required": True,
+                "pop3_auth_required": True,
+                "storage_root": "mail_storage",
+            },
+            "mailboxes": [
+                {"login": "alice", "password": "secret-alice", "domain": "example.local"},
+            ],
+        }
+    )
+    server = POP3Server(config, storage)
+    server.start()
+    try:
+        pop = poplib.POP3("127.0.0.1", server.port)
+        try:
+            pop.user("alice")
+            pop.pass_("secret-alice")
+            count, _octets = pop.stat()
+            assert count == 0
+            pop.quit()
+        except Exception:
+            pop.close()
+            raise
+        assert server.bound_host == "0.0.0.0"
+    finally:
+        server.stop()
+    out = capsys.readouterr().out.splitlines()
+    assert any("malformed IPv4" in line for line in out)
+    assert any("POP3 listening on 0.0.0.0:" in line for line in out)
