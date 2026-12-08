@@ -44,6 +44,7 @@ from mail_server.db_users import (
     sync_mailboxes_from_db,
 )
 from mail_server.llm import LlmClient, LlmWorker, extract_subject_and_body, get_llm_stats
+from mail_server.net_utils import normalize_bind_host
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerConflictError, ServerSupervisor
 
@@ -424,6 +425,22 @@ def create_app(
         prev_masked_url, _ = mask_db_url(prev.database.url)
         if merged["database"].get("url") == prev_masked_url:
             merged["database"]["url"] = prev.database.url
+        # Bind hosts must be usable: a malformed address-looking value (for
+        # example "0.0.0.") would fail getaddrinfo on the next restart with
+        # "getaddrinfo failed" (errno 11001 on Windows).
+        for section_name, field_names in (
+            ("settings", ("smtp_host", "pop3_host")),
+            ("webui", ("host",)),
+        ):
+            for field_name in field_names:
+                _normalized, warning = normalize_bind_host(
+                    merged[section_name].get(field_name, "")
+                )
+                if warning:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{section_name}.{field_name}: {warning}",
+                    )
         try:
             nxt = build_config(merged)
         except ConfigError as exc:
@@ -870,13 +887,24 @@ def create_app(
             except Exception as exc:
                 return False, str(exc)[:160]
 
+        def _probe_target(listen_host: str) -> str:
+            """Turn a listen host into a dialable probe target.
+
+            The wildcard binds all interfaces, so the loopback is probed; a
+            malformed value (for example "0.0.0.") is normalized away too.
+            """
+            normalized, _warning = normalize_bind_host(listen_host)
+            return normalized or "127.0.0.1"
+
         smtp_host, smtp_port = _host_port("smtp_host", "smtp_port", settings.smtp_host, settings.smtp_port)
         pop3_host, pop3_port = _host_port("pop3_host", "pop3_port", settings.pop3_host, settings.pop3_port)
-        smtp_ok, smtp_detail = await _probe(smtp_host, smtp_port)
-        pop3_ok, pop3_detail = await _probe(pop3_host, pop3_port)
+        smtp_probe = _probe_target(smtp_host)
+        pop3_probe = _probe_target(pop3_host)
+        smtp_ok, smtp_detail = await _probe(smtp_probe, smtp_port)
+        pop3_ok, pop3_detail = await _probe(pop3_probe, pop3_port)
         result = {
-            "smtp": {"ok": smtp_ok, "host": smtp_host, "port": smtp_port, "detail": smtp_detail},
-            "pop3": {"ok": pop3_ok, "host": pop3_host, "port": pop3_port, "detail": pop3_detail},
+            "smtp": {"ok": smtp_ok, "host": smtp_host, "probe": smtp_probe, "port": smtp_port, "detail": smtp_detail},
+            "pop3": {"ok": pop3_ok, "host": pop3_host, "probe": pop3_probe, "port": pop3_port, "detail": pop3_detail},
         }
         logger.log_event(
             "INFO", "web", "server_healthcheck",
