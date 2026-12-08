@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from mail_server.config import LlmSettings
 from mail_server.db_log import DbLogger, mail_llm_class
 from mail_server.storage import MailStorage
+from mail_server.system_boxes import CATEGORY_TO_MAILBOX
 
 SYSTEM_PROMPT = (
     "Ты — классификатор писем почтового сервера. Прочитай письмо и верни СТРОГО JSON без пояснений:\n"
@@ -26,8 +27,8 @@ _GUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b")
 _DOT_DATE_RE = re.compile(r"\b\d{2}\.\d{2}\.\d{4}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\b")
 _IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s,;:'\"()[\]]+")
-_UNIX_PATH_RE = re.compile(r"(^|\s)/[^\s,;:'\"()[\]]+")
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s,;:'\"()\[\]]+")
+_UNIX_PATH_RE = re.compile(r"(^|\s)/[^\s,;:'\"()\[\]]+")
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 _WS_RE = re.compile(r"\s+")
 
@@ -88,6 +89,23 @@ class LlmClient:
                 except Exception as exc:
                     last_exc = exc
         raise RuntimeError(str(last_exc or "LLM request failed"))
+
+    async def chat(self, messages: list[dict]) -> str:
+        """One free-form chat request (descriptions, ad-hoc prompts)."""
+        return await self._post_chat(messages)
+
+    async def healthcheck(self) -> dict:
+        """Connection test: GET /models on the configured endpoint."""
+        headers: dict[str, str] = {}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        async with httpx.AsyncClient(timeout=max(5, self.timeout)) as client:
+            resp = await client.get(f"{self.base_url}/models", headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+        models = data.get("data") if isinstance(data, dict) else None
+        count = len(models) if isinstance(models, list) else 0
+        return {"ok": True, "models": count, "model": self.model, "base_url": self.base_url}
 
     @staticmethod
     def _parse_json(raw: str) -> dict:
@@ -184,6 +202,27 @@ class LlmWorker:
                 self.logger.log_event("WARN", "llm", "classify_fail", f"uid={uid} mailbox={mailbox}")
             else:
                 self.logger.log_event("INFO", "llm", "classify_ok", f"uid={uid} category={res['category']}")
+            # copy the classified letter into the system mailbox of its
+            # function (log / warnings / errors). The original stays in
+            # the source mailbox; copies saved directly via storage do
+            # not re-enter this queue (no recursion).
+            target = CATEGORY_TO_MAILBOX.get(res["category"])
+            if target and target != mailbox:
+                try:
+                    copy_uid = self.storage.save_message(target, raw)
+                    self.logger.log_event(
+                        "INFO",
+                        "llm",
+                        "copy_to_system",
+                        f"uid={uid} mailbox={mailbox} -> {target} uid={copy_uid}",
+                    )
+                except Exception as exc:
+                    self.logger.log_event(
+                        "WARN",
+                        "llm",
+                        "copy_to_system_failed",
+                        f"uid={uid} mailbox={mailbox} target={target}: {str(exc)[:80]}",
+                    )
 
 
 def get_llm_stats(logger: DbLogger) -> dict:
