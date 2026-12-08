@@ -104,20 +104,37 @@ class SMTPServer:
     def port(self) -> int:
         return self._config.settings.smtp_port
 
-    def start(self) -> None:
-        if self._controller is not None:
-            raise RuntimeError("SMTP server is already running")
+    def _make_controller(self, hostname: str | None) -> Controller:
         settings = self._config.settings
-        controller = Controller(
+        return Controller(
             self._handler,
-            hostname=settings.smtp_host,
+            hostname=hostname,
             port=settings.smtp_port,
             decode_data=False,
             auth_required=settings.smtp_auth_required,
             auth_require_tls=False,
             authenticator=self._handler.authenticate,
         )
-        controller.start()
+
+    def start(self) -> None:
+        if self._controller is not None:
+            raise RuntimeError("SMTP server is already running")
+        settings = self._config.settings
+        try:
+            controller = self._make_controller(settings.smtp_host)
+            controller.start()
+        except Exception as first_error:
+            # Some platforms refuse a literal "0.0.0.0" bind; fall back to
+            # hostname=None (bind to all interfaces) before giving up.
+            try:
+                controller = self._make_controller(None)
+                controller.start()
+            except Exception:
+                raise first_error
+            console.warn(
+                f"SMTP bind on {settings.smtp_host} failed ({first_error}); "
+                "bound to all interfaces instead"
+            )
         self._controller = controller
         console.log(f"SMTP listening on {settings.smtp_host}:{settings.smtp_port}")
 
