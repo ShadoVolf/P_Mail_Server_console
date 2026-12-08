@@ -119,3 +119,59 @@ def test_busy_port_rolls_back_and_websocket_logs_stream(tmp_path):
         if sup.state == "RUNNING":
             sup.stop("web")
         logger.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_healthcheck_probes_loopback_for_wildcard_hosts(tmp_path):
+    """Wildcard and malformed listen hosts are probed via 127.0.0.1.
+
+    Before the fix the healthcheck dialed the configured host itself, so a
+    malformed "0.0.0." failed getaddrinfo even while the server was up.
+    """
+    smtp_port = _free_port()
+    pop3_port = _free_port()
+    cfg = build_config(
+        {
+            "settings": {
+                "smtp_host": "0.0.0.",
+                "smtp_port": smtp_port,
+                "pop3_host": "0.0.0.0",
+                "pop3_port": pop3_port,
+                "storage_root": str(tmp_path / "mail"),
+            },
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "database": {"enabled": True, "url": f"sqlite:///{tmp_path / 'test.db'}"},
+        }
+    )
+    cfg_path = tmp_path / "config.json"
+    save_config_atomic(cfg_path, cfg)
+    storage = MailStorage(cfg.settings.storage_root)
+    logger = DbLogger(url=cfg.database.url, enabled=True, write_interval=0.1)
+    sup = ServerSupervisor(cfg, storage, logger=logger)
+    app = create_app(cfg_path, sup, storage, logger)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            probe = (await client.post("/api/server/healthcheck")).json()
+            assert probe["smtp"]["probe"] == "127.0.0.1"
+            assert probe["pop3"]["probe"] == "127.0.0.1"
+            # Nothing is listening yet: the check must fail honestly.
+            assert probe["smtp"]["ok"] is False
+            assert probe["pop3"]["ok"] is False
+
+            started = await client.post("/api/server/start")
+            assert started.status_code == 200
+
+            # The servers bound the wildcard: status shows 0.0.0.0 and the
+            # probes over the loopback now succeed.
+            st = (await client.get("/api/status")).json()
+            assert st["smtp"]["host"] == "0.0.0.0"
+            assert st["pop3"]["host"] == "0.0.0.0"
+
+            probe2 = (await client.post("/api/server/healthcheck")).json()
+            assert probe2["smtp"]["ok"] is True
+            assert probe2["smtp"]["probe"] == "127.0.0.1"
+            assert probe2["pop3"]["ok"] is True
+    finally:
+        if sup.state == "RUNNING":
+            sup.stop("web")
+        logger.shutdown()
