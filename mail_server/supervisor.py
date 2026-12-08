@@ -28,6 +28,11 @@ class ServerSupervisor:
         self._lock = threading.Lock()
         self.smtp = SMTPServer(config, storage, on_message=on_message)
         self.pop3 = POP3Server(config, storage)
+        # Real per-service running flags: a failed bind of one service
+        # (for example SMTP on 0.0.0.0) must not kill the whole server.
+        self.smtp_running = False
+        self.pop3_running = False
+        self.start_errors: list[str] = []
 
     def apply_config(self, config: Config) -> None:
         self.config = config
@@ -40,29 +45,50 @@ class ServerSupervisor:
             if self.state in ("RUNNING", "STARTING"):
                 raise ServerConflictError("Mail server is already running")
             self.state = "STARTING"
+            self.smtp_running = False
+            self.pop3_running = False
+            self.start_errors = []
+            # SMTP: a bind failure is reported but does not stop the app;
+            # POP3 and the web console stay usable.
             try:
                 self.smtp.start()
+                self.smtp_running = True
             except Exception as exc:
-                self.state = "STOPPED"
-                msg = f"cannot start SMTP server: {exc}"
+                msg = f"SMTP server did not start: {exc}"
                 console.err(f"serve: {msg}")
+                self.start_errors.append(msg)
                 if self.logger:
-                    self.logger.log_event("ERROR", actor, "start_failed", msg)
-                raise ServerConflictError(msg) from exc
+                    self.logger.log_event("ERROR", actor, "smtp_start_failed", msg)
+            # POP3: same policy; SMTP keeps running when it is up.
             try:
                 self.pop3.start()
+                self.pop3_running = True
             except Exception as exc:
-                self.smtp.stop()
-                self.state = "STOPPED"
-                msg = f"cannot start POP3 server: {exc}"
+                msg = f"POP3 server did not start: {exc}"
                 console.err(f"serve: {msg}")
+                self.start_errors.append(msg)
+                if self.logger:
+                    self.logger.log_event("ERROR", actor, "pop3_start_failed", msg)
+            if not self.smtp_running and not self.pop3_running:
+                self.state = "STOPPED"
+                msg = "cannot start mail server: both SMTP and POP3 failed"
                 if self.logger:
                     self.logger.log_event("ERROR", actor, "start_failed", msg)
-                raise ServerConflictError(msg) from exc
+                raise ServerConflictError(msg)
             self.state = "RUNNING"
             self._started_at = time.monotonic()
             if self.logger:
-                self.logger.log_event("INFO", actor, "started", f"mailboxes={len(self.config.mailboxes)}")
+                self.logger.log_event(
+                    "INFO",
+                    actor,
+                    "started",
+                    f"mailboxes={len(self.config.mailboxes)}"
+                    f" smtp={self.smtp_running} pop3={self.pop3_running}",
+                )
+            if self.start_errors:
+                console.warn(
+                    "serve: server started with errors: " + "; ".join(self.start_errors)
+                )
 
     def stop(self, actor: str = "serve") -> None:
         with self._lock:
@@ -73,6 +99,8 @@ class ServerSupervisor:
                 self.logger.log_event("INFO", actor, "stopping", "stopping POP3 and SMTP")
             self.pop3.stop()
             self.smtp.stop()
+            self.smtp_running = False
+            self.pop3_running = False
             self.state = "STOPPED"
             self._started_at = None
             if self.logger:
@@ -91,8 +119,9 @@ class ServerSupervisor:
             })
         return {
             "state": self.state,
-            "smtp": {"running": self.state == "RUNNING", "host": self.smtp.host, "port": self.smtp.port},
-            "pop3": {"running": self.state == "RUNNING", "host": self.pop3.host, "port": self.pop3.port},
+            "smtp": {"running": self.state == "RUNNING" and self.smtp_running, "host": self.smtp.host, "port": self.smtp.port},
+            "pop3": {"running": self.state == "RUNNING" and self.pop3_running, "host": self.pop3.host, "port": self.pop3.port},
+            "start_errors": list(self.start_errors),
             "uptime": uptime,
             "mailboxes": len(self.config.mailboxes),
             "storage": {"root": str(self.storage.root), "mailboxes": box_stats},
