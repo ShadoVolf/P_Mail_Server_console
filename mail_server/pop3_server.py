@@ -34,6 +34,7 @@ import threading
 
 from mail_server import console
 from mail_server.config import Config, Mailbox
+from mail_server.net_utils import describe_bind_host, normalize_bind_host
 from mail_server.storage import MailStorage
 
 _MAX_LINE_BYTES = 8192
@@ -398,10 +399,18 @@ class POP3Server:
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._bound_port: int = config.settings.pop3_port
+        self._bound_host: str | None = None
 
     @property
     def host(self) -> str:
         """The host the server listens on."""
+        return self._config.settings.pop3_host
+
+    @property
+    def bound_host(self) -> str:
+        """The host actually bound after start; the config value before it."""
+        if self._thread is not None:
+            return describe_bind_host(self._bound_host)
         return self._config.settings.pop3_host
 
     @property
@@ -424,19 +433,45 @@ class POP3Server:
 
         ready: Future[int] = Future()
         settings = self._config.settings
+        # A malformed host (for example "0.0.0.") must never reach
+        # getaddrinfo (errno 11001 on Windows), so it is normalized first;
+        # host=None binds all interfaces (asyncio start_server).
+        host, warning = normalize_bind_host(settings.pop3_host)
+        if warning:
+            console.warn(f"POP3 host {warning}; binding to all interfaces instead")
 
         def _thread_main() -> None:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self._loop = loop
+            bound_host = host
             try:
-                server = loop.run_until_complete(
-                    asyncio.start_server(
-                        self._client_connected,
-                        host=settings.pop3_host,
-                        port=settings.pop3_port,
+                server: asyncio.Server | None = None
+                try:
+                    server = loop.run_until_complete(
+                        asyncio.start_server(
+                            self._client_connected,
+                            host=host,
+                            port=settings.pop3_port,
+                        )
                     )
-                )
+                except OSError as first_error:
+                    if host is None:
+                        raise
+                    # Same policy as SMTP: an unusable configured host must
+                    # not kill the service - fall back to all interfaces.
+                    server = loop.run_until_complete(
+                        asyncio.start_server(
+                            self._client_connected,
+                            host=None,
+                            port=settings.pop3_port,
+                        )
+                    )
+                    bound_host = None
+                    console.warn(
+                        f"POP3 bind on {host} failed ({first_error}); "
+                        "bound to all interfaces instead"
+                    )
             except Exception as exc:
                 ready.set_exception(exc)
                 loop.close()
@@ -444,6 +479,7 @@ class POP3Server:
                 return
 
             self._server = server
+            self._bound_host = bound_host
             bound_port = settings.pop3_port
             if server.sockets:
                 bound_port = server.sockets[0].getsockname()[1]
@@ -477,7 +513,9 @@ class POP3Server:
             thread.join(timeout=2.0)
             raise
 
-        console.log(f"POP3 listening on {settings.pop3_host}:{self._bound_port}")
+        console.log(
+            f"POP3 listening on {describe_bind_host(self._bound_host)}:{self._bound_port}"
+        )
 
     def stop(self) -> None:
         """Stop the POP3 server and wait for the background loop to exit."""

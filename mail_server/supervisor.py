@@ -119,8 +119,8 @@ class ServerSupervisor:
             })
         return {
             "state": self.state,
-            "smtp": {"running": self.state == "RUNNING" and self.smtp_running, "host": self.smtp.host, "port": self.smtp.port},
-            "pop3": {"running": self.state == "RUNNING" and self.pop3_running, "host": self.pop3.host, "port": self.pop3.port},
+            "smtp": {"running": self.state == "RUNNING" and self.smtp_running, "host": self.smtp.bound_host, "port": self.smtp.port},
+            "pop3": {"running": self.state == "RUNNING" and self.pop3_running, "host": self.pop3.bound_host, "port": self.pop3.port},
             "start_errors": list(self.start_errors),
             "uptime": uptime,
             "mailboxes": len(self.config.mailboxes),

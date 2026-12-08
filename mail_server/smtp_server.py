@@ -9,6 +9,7 @@ from aiosmtpd.smtp import AuthResult, Envelope, LoginPassword, Session, SMTP
 
 from mail_server import console
 from mail_server.config import Config, Mailbox
+from mail_server.net_utils import WILDCARD_IPV4, describe_bind_host, normalize_bind_host
 from mail_server.storage import MailStorage
 
 
@@ -95,9 +96,17 @@ class SMTPServer:
         self._storage = storage
         self._handler = SMTPHandler(config, storage, on_message=on_message)
         self._controller: Controller | None = None
+        self._bound_host: str | None = None
 
     @property
     def host(self) -> str:
+        return self._config.settings.smtp_host
+
+    @property
+    def bound_host(self) -> str:
+        """The host actually bound after start; the config value before it."""
+        if self._controller is not None:
+            return describe_bind_host(self._bound_host)
         return self._config.settings.smtp_host
 
     @property
@@ -120,23 +129,46 @@ class SMTPServer:
         if self._controller is not None:
             raise RuntimeError("SMTP server is already running")
         settings = self._config.settings
-        try:
-            controller = self._make_controller(settings.smtp_host)
-            controller.start()
-        except Exception as first_error:
-            # Some platforms refuse a literal "0.0.0.0" bind; fall back to
-            # hostname=None (bind to all interfaces) before giving up.
+        # aiosmtpd 1.4.x: hostname=None binds the loopback (get_localhost),
+        # while hostname="" binds all interfaces. A malformed host (for
+        # example "0.0.0.") must never reach getaddrinfo (errno 11001 on
+        # Windows), so it is normalized to the wildcard with a warning.
+        host, warning = normalize_bind_host(settings.smtp_host)
+        if warning:
+            console.warn(f"SMTP host {warning}; binding to all interfaces instead")
+        attempts: list[str] = ["" if host is None else host]
+        if attempts[0] not in ("", WILDCARD_IPV4):
+            # The configured host is specific: allow the wildcard before the
+            # last-resort loopback so that remote clients keep working.
+            attempts.append("")
+        if "127.0.0.1" not in attempts:
+            attempts.append("127.0.0.1")
+        controller: Controller | None = None
+        bound: str | None = None
+        last_error: Exception | None = None
+        for index, attempt in enumerate(attempts):
             try:
-                controller = self._make_controller(None)
-                controller.start()
-            except Exception:
-                raise first_error
-            console.warn(
-                f"SMTP bind on {settings.smtp_host} failed ({first_error}); "
-                "bound to all interfaces instead"
-            )
+                candidate = self._make_controller(attempt)
+                candidate.start()
+            except Exception as exc:
+                last_error = exc
+                if index < len(attempts) - 1:
+                    console.warn(
+                        f"SMTP bind on {describe_bind_host(attempt)} failed ({exc}); "
+                        f"trying {describe_bind_host(attempts[index + 1])}"
+                    )
+                continue
+            controller = candidate
+            bound = attempt
+            break
+        if controller is None:
+            assert last_error is not None
+            raise last_error
         self._controller = controller
-        console.log(f"SMTP listening on {settings.smtp_host}:{settings.smtp_port}")
+        self._bound_host = bound
+        console.log(
+            f"SMTP listening on {describe_bind_host(bound)}:{settings.smtp_port}"
+        )
 
     def stop(self) -> None:
         if self._controller is None:
