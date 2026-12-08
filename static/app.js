@@ -28,7 +28,7 @@
     logLevelFilter: "ALL",
     logSearch: "",
     logsFilter: { level: "", component: "", since: "", until: "", search: "", page: 0 },
-    llmFilter: { category: "all", severity_min: 0 },
+    llmFilter: { category: "all", severity_min: 0, mailbox: "" },
   };
 
   function getToken() {
@@ -514,6 +514,7 @@
         <div class="panel-header">
           <h2>Почтовые ящики (${data.mailboxes.length})</h2>
           <div class="toolbar">
+            <button class="btn btn-ghost" id="btn-ensure-system" title="Зарегистрировать служебные ящики log / warnings / errors (конфиг + таблица в БД, описания через LLM)">Системные ящики (log / warnings / errors)</button>
             <button class="btn btn-ghost" id="btn-db-table" title="Просмотреть таблицу mail_server_mailboxes в БД">Таблица в БД</button>
             <button class="btn btn-ghost" id="btn-import-users" title="Заполнить таблицу mail_server_mailboxes из «пользователи» (по запросу)">Импорт из «пользователи»</button>
             <button class="btn btn-ghost" id="btn-sync-db" title="Загрузить ящики из таблицы mail_server_mailboxes внешней БД">Синхронизировать из БД</button>
@@ -556,6 +557,19 @@
         toast("Ящик добавлен", "success");
         renderMailboxes();
       } catch (err) { toast(err.message, "error"); }
+    };
+
+    document.getElementById("btn-ensure-system").onclick = async () => {
+      try {
+        const res = await api("/api/mailboxes/ensure-system", { method: "POST" });
+        const added = res.added_local || [];
+        if (added.length) {
+          toast(`Системные ящики зарегистрированы: ${added.join(", ")}`, "success");
+        } else {
+          toast("Системные ящики уже зарегистрированы (log / warnings / errors)", "info");
+        }
+        renderMailboxes();
+      } catch (e) { toast(e.message, "error"); }
     };
 
     document.getElementById("btn-import-users").onclick = async () => {
@@ -804,7 +818,27 @@
     if (lf.category !== "all") qs.set("category", lf.category);
     if (lf.severity_min > 0) qs.set("severity_min", String(lf.severity_min));
 
-    const [stats, grp] = await Promise.all([api("/api/llm/stats"), api(`/api/llm/groups?${qs.toString()}`)]);
+    const [stats, grp, boxes, msgs] = await Promise.all([
+      api("/api/llm/stats"),
+      api(`/api/llm/groups?${qs.toString()}`),
+      api("/api/mailboxes"),
+      api(`/api/llm/messages?${new URLSearchParams({
+        ...(lf.category !== "all" ? { category: lf.category } : {}),
+        ...(lf.mailbox ? { mailbox: lf.mailbox } : {}),
+      }).toString()}`),
+    ]);
+    const boxOpts = boxes.mailboxes.map((b) => `<option value="${esc(b.login)}">${esc(b.login)}</option>`).join("");
+    const msgRows = msgs.messages.map((m, idx) => {
+      const si = sevInfo(m.severity);
+      return `<tr data-msg-idx="${idx}" style="cursor:pointer;">
+        <td class="mono muted">${esc(m.ts)}</td>
+        <td class="mono">${esc(m.mailbox)}</td>
+        <td>${esc(m.subject)}</td>
+        <td>${esc(CAT_LABELS[m.category] || m.category)}</td>
+        <td class="mono ${si.cls}">${si.label}</td>
+        <td class="mono muted">${esc(m.model)}</td>
+      </tr>`;
+    }).join("");
     const rows = grp.groups.map((g, idx) => {
       const si = sevInfo(g.max_severity);
       return `<tr data-grp-idx="${idx}" style="cursor:pointer;">
@@ -851,12 +885,29 @@
           </div>
         </div>
         <div class="table-wrap"><table><thead><tr><th>Сигнатура</th><th>Категория</th><th class="right">Писем</th><th>Макс. критичность</th><th>Последнее</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">Групп пока нет</td></tr>'}</tbody></table></div>
+      </section>
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Результаты анализа (${msgs.messages.length})</h2>
+          <div class="toolbar">
+            <select id="llm-msg-box">
+              <option value="">Все ящики</option>
+              ${boxOpts}
+            </select>
+            <button class="btn btn-ghost" id="btn-llm-msgs-ref">Обновить</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:52vh;overflow-y:auto;"><table><thead><tr><th>Время</th><th>Ящик</th><th>Тема</th><th>Категория</th><th>Критичность</th><th>Модель</th></tr></thead><tbody>${msgRows || '<tr><td colspan="6" class="muted">Результатов анализа пока нет — включите LLM и пришлите письмо</td></tr>'}</tbody></table></div>
+        <div class="panel-body muted" style="font-size:12px;">Клик по строке — сводка письма от LLM. Письма с категориями error / warning / report также копируются в служебные ящики errors / warnings / log.</div>
       </section>`;
 
     document.getElementById("llm-cat").value = lf.category;
     document.getElementById("llm-sev").value = String(lf.severity_min);
+    document.getElementById("llm-msg-box").value = lf.mailbox || "";
     document.getElementById("llm-cat").onchange = (e) => { lf.category = e.target.value; renderLlm(); };
     document.getElementById("llm-sev").onchange = (e) => { lf.severity_min = Number(e.target.value); renderLlm(); };
+    document.getElementById("llm-msg-box").onchange = (e) => { lf.mailbox = e.target.value; renderLlm(); };
+    document.getElementById("btn-llm-msgs-ref").onclick = renderLlm;
     document.getElementById("btn-reclass").onclick = async () => {
       try {
         const res = await api("/api/llm/reclassify", { method: "POST", body: JSON.stringify({}) });
@@ -864,6 +915,25 @@
         renderLlm();
       } catch (e) { toast(e.message, "error"); }
     };
+
+    document.querySelectorAll("[data-msg-idx]").forEach((tr) => {
+      tr.onclick = () => {
+        const m = msgs.messages[Number(tr.getAttribute("data-msg-idx"))];
+        const si = sevInfo(m.severity);
+        showModal(
+          `<div class="panel-header"><h2>Результат LLM-анализа</h2></div>
+           <div class="panel-body" style="max-height:65vh;overflow-y:auto;">
+             <div style="display:flex;justify-content:space-between;gap:8px;"><strong>${esc(m.subject)}</strong><span class="mono ${si.cls}">${si.label}</span></div>
+             <div class="mono muted" style="font-size:12px;margin-top:6px;">Время: ${esc(m.ts)} · Ящик: ${esc(m.mailbox)} · UID: ${esc(m.uid)} · Модель: ${esc(m.model || "—")}</div>
+             <div style="margin-top:10px;"><span class="muted">Категория:</span> ${esc(CAT_LABELS[m.category] || m.category)} · <span class="muted">Критичность:</span> ${m.severity}</div>
+             ${m.summary ? `<div style="margin-top:10px;"><div class="muted" style="font-size:12px;margin-bottom:4px;">Сводка LLM:</div>${esc(m.summary)}</div>` : ""}
+             ${m.signature ? `<div style="margin-top:10px;"><div class="muted" style="font-size:12px;margin-bottom:4px;">Сигнатура:</div><div class="mono" style="font-size:12px;">${esc(m.signature)}</div></div>` : ""}
+           </div>
+           <div class="modal-footer"><button class="btn btn-ghost" id="m-close">Закрыть</button></div>`,
+          (close) => { document.getElementById("m-close").onclick = close; }
+        );
+      };
+    });
 
     document.querySelectorAll("[data-grp-idx]").forEach((tr) => {
       tr.onclick = async () => {
@@ -916,6 +986,13 @@
             <div class="field"><label>Каталог писем (storage_root)</label><input id="c-storage" value="${esc(cfg.settings.storage_root)}" /></div>
             <div class="field"><label><input type="checkbox" id="c-smtp-auth" ${cfg.settings.smtp_auth_required ? "checked" : ""} /> SMTP AUTH обязателен</label></div>
             <div class="field"><label><input type="checkbox" id="c-pop3-auth" ${cfg.settings.pop3_auth_required ? "checked" : ""} /> POP3 пароль обязателен</label></div>
+            <div class="field">
+              <label>Проверка соединения</label>
+              <button type="button" class="btn btn-ghost" id="btn-check-srv">Проверить SMTP/POP3</button>
+            </div>
+            <div class="field full" style="grid-column:1/-1;">
+              <div id="srv-check-result" class="mono muted" style="font-size:12px;white-space:pre-wrap;" hidden></div>
+            </div>
           </div>
         </div>
         <div class="panel">
@@ -942,6 +1019,13 @@
             <div class="field"><label>LLM Model</label><input id="c-llm-model" value="${esc(cfg.llm.model)}" /></div>
             <div class="field"><label>LLM Timeout (с)</label><input id="c-llm-to" type="number" value="${cfg.llm.timeout_seconds}" /></div>
             <div class="field"><label>LLM Max Text Length</label><input id="c-llm-max" type="number" value="${cfg.llm.max_text_length}" /></div>
+            <div class="field">
+              <label>Проверка LLM</label>
+              <button type="button" class="btn btn-ghost" id="btn-check-llm">Проверить соединение с LLM</button>
+            </div>
+            <div class="field full" style="grid-column:1/-1;">
+              <div id="llm-check-result" class="mono muted" style="font-size:12px;white-space:pre-wrap;" hidden></div>
+            </div>
             <div class="field"><label>Каталог архивов</label><input id="c-arch-root" value="${esc(cfg.archive.root)}" /></div>
             <div class="field"><label>Автоархив (ЧЧ:ММ)</label><input id="c-arch-time" value="${esc(cfg.archive.auto_daily_time)}" /></div>
             <div class="field"><label>Retention (дней)</label><input id="c-arch-ret" type="number" value="${cfg.archive.retention_days}" /></div>
@@ -965,6 +1049,65 @@
         toast("Конфиг перечитан с диска");
         renderSettings().then(() => showRestart(res.requires_restart));
       } catch (e) { toast(e.message, "error"); }
+    };
+
+    const setCheckResult = (id, ok, text) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text;
+      el.className = `mono ${ok ? "ok" : "err"}`;
+      el.style.fontSize = "12px";
+      el.style.whiteSpace = "pre-wrap";
+      el.hidden = false;
+    };
+
+    document.getElementById("btn-check-srv").onclick = async () => {
+      const btn = document.getElementById("btn-check-srv");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/server/healthcheck", {
+          method: "POST",
+          body: JSON.stringify({
+            smtp_host: document.getElementById("c-smtp-h").value,
+            smtp_port: Number(document.getElementById("c-smtp-p").value),
+            pop3_host: document.getElementById("c-pop3-h").value,
+            pop3_port: Number(document.getElementById("c-pop3-p").value),
+          }),
+        });
+        const line = (r) => `${r.ok ? "OK" : "FAIL"}  ${r.host}:${r.port} — ${r.detail}`;
+        setCheckResult(
+          "srv-check-result",
+          res.smtp.ok && res.pop3.ok,
+          `SMTP: ${line(res.smtp)}\nPOP3: ${line(res.pop3)}`
+        );
+      } catch (e) {
+        setCheckResult("srv-check-result", false, `ошибка: ${e.message}`);
+      } finally { btn.disabled = false; }
+    };
+
+    document.getElementById("btn-check-llm").onclick = async () => {
+      const btn = document.getElementById("btn-check-llm");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/llm/healthcheck", {
+          method: "POST",
+          body: JSON.stringify({
+            base_url: document.getElementById("c-llm-url").value,
+            api_key: document.getElementById("c-llm-key").value,
+            model: document.getElementById("c-llm-model").value,
+            timeout_seconds: Number(document.getElementById("c-llm-to").value),
+          }),
+        });
+        setCheckResult(
+          "llm-check-result",
+          res.ok,
+          res.ok
+            ? `LLM соединение установлено (моделей: ${res.models}, модель: ${res.model})`
+            : `LLM недоступен: ${res.error}`
+        );
+      } catch (e) {
+        setCheckResult("llm-check-result", false, `ошибка: ${e.message}`);
+      } finally { btn.disabled = false; }
     };
 
     document.getElementById("form-cfg").onsubmit = async (e) => {
