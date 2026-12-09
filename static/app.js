@@ -1044,7 +1044,7 @@
           <div class="panel-body form-grid">
             <div class="field"><label><input type="checkbox" id="c-alert-en" ${cfg.alert.enabled ? "checked" : ""} /> Отправлять предупреждения и ошибки в чат-бот</label></div>
             <div class="field"><label>Alert URL (RoketBot POST /alert)</label><input id="c-alert-url" value="${esc(cfg.alert.url)}" placeholder="ip-робота:8085/alert" /></div>
-            <div class="field"><label>Token (X-Alert-Token, если задан на боте)</label><input id="c-alert-token" type="password" value="${esc(cfg.alert.token)}" /></div>
+            <div class="field"><label>Token (X-Alert-Token, если задан на боте; только латиница/цифры)</label><input id="c-alert-token" type="password" value="${esc(cfg.alert.token)}" placeholder="change-me-secret" /></div>
             <div class="field"><label>Имя отправителя (source)</label><input id="c-alert-source" value="${esc(cfg.alert.source)}" /></div>
             <div class="field">
               <label>Порог собственных событий (min_level)</label>
@@ -1069,6 +1069,7 @@
             <div class="field">
               <label>Проверка alert-сервера</label>
               <button type="button" class="btn btn-ghost" id="btn-check-alert">Отправить тестовое сообщение</button>
+              <div class="muted" style="font-size:11px;margin-top:4px;">Проверка использует сохранённые настройки: при изменениях сначала нажмите «Сохранить».</div>
             </div>
             <div class="field full" style="grid-column:1/-1;">
               <div id="alert-check-result" class="mono muted" style="font-size:12px;white-space:pre-wrap;" hidden></div>
@@ -1169,7 +1170,7 @@
         setCheckResult(
           "alert-check-result",
           res.ok,
-          res.ok ? res.detail : `alert-сервер недоступен: ${res.error}`
+          res.ok ? res.detail : `${res.error}${res.hint ? `\nПодсказка: ${res.hint}` : ""}`
         );
       } catch (e) {
         setCheckResult("alert-check-result", false, `ошибка: ${e.message}`);

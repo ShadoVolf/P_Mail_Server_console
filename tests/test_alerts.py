@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -306,6 +307,117 @@ def test_send_test_failure_reported():
     result = client.send_test()
     assert result["ok"] is False
     assert "RuntimeError" in result["error"]
+
+
+# ------------------------------------- диагностика: настоящая причина сбоя
+
+
+def _client_with_http(handler) -> AlertClient:
+    """AlertClient, чей httpx.Client ходит в MockTransport (без сети)."""
+    client = _client()
+    client._http = httpx.Client(transport=httpx.MockTransport(handler))  # type: ignore[method-assign]
+    return client
+
+
+def test_send_test_401_reports_server_reason():
+    # GET /alert отвечает без токена (как браузер), POST требует токен.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"ok": True, "service": "rocketbot-alert"})
+        return httpx.Response(401, json={"ok": False, "error": "неверный X-Alert-Token"})
+
+    client = _client_with_http(handler)
+    result = client.send_test()
+    assert result["ok"] is False
+    assert "401" in result["error"] and "неверный X-Alert-Token" in result["error"]
+    assert "ALERT_HTTP_TOKEN" in result["hint"]
+    assert result["probe"] == "ok"
+    assert "GET-проверка" in result["error"]
+
+
+def test_send_test_502_reports_channel_problem():
+    # POST принят, но доставить в Rocket.Chat не удалось: причина — в теле.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(502, json={"ok": False, "error": "ALERT_CHANNEL не задан (.env)"})
+
+    client = _client_with_http(handler)
+    result = client.send_test()
+    assert result["ok"] is False
+    assert "Rocket.Chat" in result["error"]
+    assert "ALERT_CHANNEL не задан (.env)" in result["error"]
+    assert "ALERT_CHANNEL" in result["hint"]
+    assert result["probe"] == "ok"
+
+
+def test_send_test_connect_error_marks_server_down():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    client = _client_with_http(handler)
+    result = client.send_test()
+    assert result["ok"] is False
+    assert "недоступен" in result["error"]
+    assert "alert.url" in result["hint"]
+    assert result["probe"] == "fail"
+    assert "GET-проверка тоже не прошла" in result["error"]
+
+
+def test_send_test_timeout_reports_deadline():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    client = _client_with_http(handler)
+    client.reload(AlertSettings(enabled=True, timeout_seconds=7))
+    result = client.send_test()
+    assert result["ok"] is False
+    assert "не ответил за 7 с" in result["error"]
+    assert "timeout_seconds" in result["hint"]
+
+
+def test_post_non_ascii_token_is_rejected_before_request():
+    seen = {"post": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            seen["post"] = True
+        return httpx.Response(200, json={"ok": True})
+
+    client = _client_with_http(handler)
+    client.reload(AlertSettings(enabled=True, token="секрет"))  # кириллица
+    result = client.send_test()
+    assert seen["post"] is False               # запрос даже не отправлялся
+    assert result["ok"] is False
+    assert "ASCII" in result["error"]
+    assert "латиницей" in result["hint"]
+
+
+def test_send_test_success_with_ascii_token():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("X-Alert-Token") == "change-me-secret"
+        return httpx.Response(200, json={"ok": True})
+
+    client = _client_with_http(handler)
+    client.reload(AlertSettings(enabled=True, token="change-me-secret"))
+    result = client.send_test()
+    assert result["ok"] is True
+    assert "принял сообщение" in result["detail"]
+
+
+def test_deliver_failure_warns_with_reason():
+    # Фоновая доставка тоже показывает причину и подсказку в консоли сервера.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"ok": False, "error": "неверный X-Alert-Token"})
+
+    client = _client_with_http(handler)
+    client.reload(AlertSettings(enabled=True, retries=0, dedup_seconds=0))
+    client.send("error", "SMTP упал")
+    AlertClient._ensure_thread(client)  # настоящий поток поверх тестовой заглушки
+    deadline = time.time() + 10
+    while time.time() < deadline and not client.failed:
+        time.sleep(0.05)
+    assert client.failed == 1
 
 
 # ---------------------------------------------- DbLogger listener wiring

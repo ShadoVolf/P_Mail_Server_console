@@ -62,6 +62,19 @@ _MAX_TEXT = 2000
 _MAX_QUEUE = 1000
 
 
+class AlertDeliveryError(RuntimeError):
+    """Ошибка доставки алерта с человекочитаемым объяснением и подсказкой.
+
+    ``message`` уже сформулирован по-русски и содержит настоящую причину
+    (нет соединения / таймаут / HTTP-код / текст ошибки alert-сервера),
+    ``hint`` — короткая подсказка оператору, что именно проверить.
+    """
+
+    def __init__(self, message: str, hint: str = "") -> None:
+        super().__init__(message)
+        self.hint = hint
+
+
 class AlertClient:
     """Thread-safe fire-and-forget sender for the RoketBot alert server."""
 
@@ -245,7 +258,11 @@ class AlertClient:
         """Synchronous test POST used by the web console «Проверить» button.
 
         Bypasses the queue, dedup and rate limit so the operator always gets
-        immediate feedback. Returns {"ok": bool, ...}.
+        immediate feedback. Returns {"ok": bool, ...}; on failure the dict
+        carries the real reason (``error``), an operator hint (``hint``) and
+        the result of a GET probe (``probe``: "ok" | "fail" | "skipped"),
+        which mirrors the browser check ``GET <url>`` (the alert server
+        answers it without any token).
         """
         s = self.settings
         level = str(level or "info").lower()
@@ -259,8 +276,38 @@ class AlertClient:
             data = self._post(level, s.source, body)
             self.sent += 1
             return {"ok": True, "detail": f"alert-сервер принял сообщение ({data})"}
+        except AlertDeliveryError as exc:
+            self.failed += 1
+            probe = self._probe()
+            note = {
+                True: " (GET-проверка /alert прошла: HTTP-сервер бота отвечает — "
+                      "сеть в порядке, проблема в токене или доставке)",
+                False: " (GET-проверка тоже не прошла: соединения нет)",
+                None: "",
+            }[probe]
+            result = {"ok": False, "error": f"{exc}{note}"}
+            if exc.hint:
+                result["hint"] = exc.hint
+            result["probe"] = {True: "ok", False: "fail", None: "skipped"}[probe]
+            return result
         except Exception as exc:  # noqa: BLE001
+            self.failed += 1
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    def _probe(self) -> bool | None:
+        """GET-проверка живости HTTP-сервера бота (аналог браузера).
+
+        Любой HTTP-ответ (даже 401/404) означает «сервер жив и отвечает»:
+        у alert-сервера RoketBot ``GET /alert`` и ``GET /health`` работают
+        без токена, в отличие от ``POST /alert``. Ошибка соединения — "мертв".
+        """
+        s = self.settings
+        try:
+            client = self._ensure_http()
+            client.get(s.url, timeout=min(5.0, max(1.0, float(s.timeout_seconds))))
+            return True
+        except Exception:
+            return False
 
     # ------------------------------------------------------------- delivery
     def _sender_loop(self) -> None:
@@ -293,31 +340,107 @@ class AlertClient:
                     time.sleep(min(0.5 * (2**attempt), 5.0))
         self.failed += 1
         # component "alerts" is skipped by the listener -> no alert loop.
+        hint = getattr(last_exc, "hint", "")
         console.warn(
-            f"alerts: не удалось отправить в чат-бот ({last_exc}); "
-            f"сообщение отброшено: {body[:80]}"
+            f"alerts: не удалось отправить в чат-бот ({last_exc})"
+            + (f"; подсказка: {hint}" if hint else "")
+            + f"; сообщение отброшено: {body[:80]}"
         )
 
     def _post(self, level: str, source: str, body: str) -> dict:
+        """Один POST /alert; любая ошибка -> AlertDeliveryError с причиной.
+
+        Тело ответа разбирается ДО проверки статуса: alert-сервер RoketBot
+        возвращает понятную причину в JSON (``{"ok": false, "error": ...}``)
+        даже при 401/502, и именно её должен видеть оператор, а не только
+        «Client error '401 Unauthorized'» от raise_for_status().
+        """
         s = self.settings
         headers = {}
         if s.token:
-            headers["X-Alert-Token"] = s.token
+            token = s.token.strip()
+            if not token.isascii():
+                # httpx не может закодировать не-ASCII значение заголовка:
+                # запрос падает с UnicodeEncodeError ещё до отправки.
+                raise AlertDeliveryError(
+                    "alert.token содержит не-ASCII символы — такой токен "
+                    "нельзя передать в HTTP-заголовке X-Alert-Token",
+                    hint="задайте токен латиницей/цифрами (например "
+                         "change-me-secret) и тот же ALERT_HTTP_TOKEN в .env RoketBot",
+                )
+            headers["X-Alert-Token"] = token
         client = self._ensure_http()
-        resp = client.post(
-            s.url,
-            json={"level": level, "source": source, "text": body},
-            headers=headers,
-            timeout=s.timeout_seconds,
-        )
-        resp.raise_for_status()
         try:
-            data = resp.json()
+            resp = client.post(
+                s.url,
+                json={"level": level, "source": source, "text": body},
+                headers=headers,
+                timeout=s.timeout_seconds,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise AlertDeliveryError(
+                f"alert-сервер недоступен (соединение не установлено): {exc}",
+                hint="проверьте alert.url (обычно http://<хост RoketBot>:8085/alert), "
+                     "что alert-сервер запущен (python alert_server.py или кнопка "
+                     "«Alert-сервер» в веб-консоли бота) и что порт открыт между машинами",
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise AlertDeliveryError(
+                f"alert-сервер не ответил за {s.timeout_seconds} с: {exc}",
+                hint="увеличьте alert.timeout_seconds или проверьте загрузку хоста бота",
+            ) from exc
+        except httpx.HTTPError as exc:  # прочие ошибки транспорта
+            raise AlertDeliveryError(
+                f"ошибка запроса к alert-серверу: {type(exc).__name__}: {exc}",
+                hint="проверьте alert.url в config.json",
+            ) from exc
+        # Тело ответа читаем ДО raise_for_status: причина — в JSON.
+        server_error = ""
+        data: dict | None = None
+        try:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                data = parsed
+                server_error = str(parsed.get("error") or "")
         except ValueError:
-            data = {"raw": resp.text[:200]}
+            data = None
+        if resp.is_error:
+            raise self._http_error(resp.status_code, server_error)
         if isinstance(data, dict) and data.get("ok") is False:
-            raise RuntimeError(str(data.get("error") or "alert server returned ok=false"))
-        return data if isinstance(data, dict) else {"raw": str(data)[:200]}
+            raise AlertDeliveryError(
+                f"alert-сервер вернул ok=false: {server_error or data}",
+                hint="подробности в логе RoketBot (component rocketbot.alert)",
+            )
+        return data if isinstance(data, dict) else {"raw": resp.text[:200]}
+
+    def _http_error(self, status: int, server_error: str) -> AlertDeliveryError:
+        """Человекочитаемое объяснение HTTP-статуса от alert-сервера."""
+        detail = server_error or "текст ошибки в ответе отсутствует"
+        if status == 401:
+            return AlertDeliveryError(
+                f"alert-сервер отклонил токен (HTTP 401): {detail}",
+                hint="сравните alert.token в config.json с ALERT_HTTP_TOKEN в .env "
+                     "RoketBot; учтите: GET /alert токен не проверяет, поэтому «в "
+                     "браузере сервер виден», а POST — нет",
+            )
+        if status == 404:
+            return AlertDeliveryError(
+                f"alert-сервер вернул HTTP 404 (путь не найден): {detail}",
+                hint="alert.url должен указывать на /alert, например "
+                     "http://<хост>:8085/alert",
+            )
+        if 400 <= status < 500:
+            return AlertDeliveryError(
+                f"alert-сервер отклонил запрос (HTTP {status}): {detail}",
+                hint="проверьте alert.url и alert.token в config.json",
+            )
+        # 5xx: сервер принял запрос, но не смог доставить сообщение в чат
+        return AlertDeliveryError(
+            f"alert-сервер принял запрос, но не смог доставить сообщение "
+            f"в Rocket.Chat (HTTP {status}): {detail}",
+            hint="проверьте на стороне RoketBot: ALERT_CHANNEL в .env, "
+                 "доступность RC_URL, RC_BOT_USER/RC_BOT_PASSWORD (лог бота)",
+        )
 
     def _ensure_http(self) -> httpx.Client:
         with self._lock:
