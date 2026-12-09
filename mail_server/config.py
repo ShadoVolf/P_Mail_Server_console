@@ -43,8 +43,11 @@ class ServerSettings:
     smtp_port: int = 8025
     pop3_host: str = "127.0.0.1"
     pop3_port: int = 8110
+    imap_host: str = "127.0.0.1"
+    imap_port: int = 8143
     smtp_auth_required: bool = True
     pop3_auth_required: bool = True
+    imap_auth_required: bool = True
     storage_root: str = "mail_storage"
 
 
@@ -153,13 +156,13 @@ def _build_settings(data: dict) -> ServerSettings:
     if not isinstance(raw, dict):
         raise ConfigError("settings must be an object")
     kwargs: dict = {}
-    for key in ("smtp_host", "pop3_host", "storage_root"):
+    for key in ("smtp_host", "pop3_host", "imap_host", "storage_root"):
         if key in raw:
             kwargs[key] = _require_str(raw[key], f"settings.{key}")
-    for key in ("smtp_port", "pop3_port"):
+    for key in ("smtp_port", "pop3_port", "imap_port"):
         if key in raw:
             kwargs[key] = _require_port(raw[key], f"settings.{key}")
-    for key in ("smtp_auth_required", "pop3_auth_required"):
+    for key in ("smtp_auth_required", "pop3_auth_required", "imap_auth_required"):
         if key in raw:
             kwargs[key] = _require_bool(raw[key], f"settings.{key}")
     return ServerSettings(**kwargs)

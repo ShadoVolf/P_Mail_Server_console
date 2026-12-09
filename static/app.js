@@ -308,7 +308,7 @@
   async function startServer() {
     try {
       await api("/api/server/start", { method: "POST" });
-      toast("Серверы SMTP и POP3 запущены", "success");
+      toast("Серверы SMTP, POP3 и IMAP запущены", "success");
       await refreshStatus();
     } catch (e) { toast(e.message, "error"); }
   }
@@ -316,7 +316,7 @@
   function confirmStop() {
     showModal(
       `<div class="panel-header"><h2>Остановка сервера</h2></div>
-       <div class="panel-body">Остановить службы SMTP и POP3?</div>
+       <div class="panel-body">Остановить службы SMTP, POP3 и IMAP?</div>
        <div class="modal-footer">
          <button class="btn btn-ghost" id="m-cancel">Отмена</button>
          <button class="btn btn-danger" id="m-stop">Остановить</button>
@@ -423,6 +423,11 @@
             <div class="stat-label">POP3</div>
             <div class="stat-value ${s && s.pop3.running ? "ok" : "muted"}">${s && s.pop3.running ? "Работает" : "Остановлен"}</div>
             <div class="stat-sub mono">${s ? esc(s.pop3.host + ":" + s.pop3.port) : "-"}</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-label">IMAP</div>
+            <div class="stat-value ${s && s.imap && s.imap.running ? "ok" : "muted"}">${s && s.imap && s.imap.running ? "Работает" : "Остановлен"}</div>
+            <div class="stat-sub mono">${s && s.imap ? esc(s.imap.host + ":" + s.imap.port) : "-"}</div>
           </div>
           <div class="stat-cell">
             <div class="stat-label">Uptime</div>
@@ -783,7 +788,7 @@
         <div class="panel-header"><h2>Фильтры журнала</h2><button class="btn btn-ghost" id="btn-log-ref">Обновить</button></div>
         <div class="panel-body form-grid">
           <div class="field"><label>Уровень</label><select id="lf-lvl"><option value="">Все</option><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="ERROR">ERROR</option></select></div>
-          <div class="field"><label>Компонент</label><select id="lf-comp"><option value="">Все</option><option value="serve">serve</option><option value="smtp">smtp</option><option value="pop3">pop3</option><option value="storage">storage</option><option value="web">web</option><option value="llm">llm</option><option value="archive">archive</option><option value="db">db</option></select></div>
+          <div class="field"><label>Компонент</label><select id="lf-comp"><option value="">Все</option><option value="serve">serve</option><option value="smtp">smtp</option><option value="pop3">pop3</option><option value="imap">imap</option><option value="storage">storage</option><option value="web">web</option><option value="llm">llm</option><option value="archive">archive</option><option value="db">db</option></select></div>
           <div class="field"><label>С</label><input id="lf-since" type="datetime-local" value="${esc(f.since)}" /></div>
           <div class="field"><label>По</label><input id="lf-until" type="datetime-local" value="${esc(f.until)}" /></div>
           <div class="field"><label>Поиск</label><input id="lf-q" value="${esc(f.search)}" placeholder="Событие или детали" /></div>
@@ -983,12 +988,15 @@
             <div class="field"><label>SMTP Port</label><input id="c-smtp-p" type="number" value="${cfg.settings.smtp_port}" /></div>
             <div class="field"><label>POP3 Host</label><input id="c-pop3-h" value="${esc(cfg.settings.pop3_host)}" /></div>
             <div class="field"><label>POP3 Port</label><input id="c-pop3-p" type="number" value="${cfg.settings.pop3_port}" /></div>
+            <div class="field"><label>IMAP Host</label><input id="c-imap-h" value="${esc(cfg.settings.imap_host || "127.0.0.1")}" /></div>
+            <div class="field"><label>IMAP Port</label><input id="c-imap-p" type="number" value="${cfg.settings.imap_port || 8143}" /></div>
             <div class="field"><label>Каталог писем (storage_root)</label><input id="c-storage" value="${esc(cfg.settings.storage_root)}" /></div>
             <div class="field"><label><input type="checkbox" id="c-smtp-auth" ${cfg.settings.smtp_auth_required ? "checked" : ""} /> SMTP AUTH обязателен</label></div>
             <div class="field"><label><input type="checkbox" id="c-pop3-auth" ${cfg.settings.pop3_auth_required ? "checked" : ""} /> POP3 пароль обязателен</label></div>
+            <div class="field"><label><input type="checkbox" id="c-imap-auth" ${cfg.settings.imap_auth_required ? "checked" : ""} /> IMAP пароль обязателен</label></div>
             <div class="field">
               <label>Проверка соединения</label>
-              <button type="button" class="btn btn-ghost" id="btn-check-srv">Проверить SMTP/POP3</button>
+              <button type="button" class="btn btn-ghost" id="btn-check-srv">Проверить SMTP/POP3/IMAP</button>
             </div>
             <div class="field full" style="grid-column:1/-1;">
               <div id="srv-check-result" class="mono muted" style="font-size:12px;white-space:pre-wrap;" hidden></div>
@@ -1072,13 +1080,15 @@
             smtp_port: Number(document.getElementById("c-smtp-p").value),
             pop3_host: document.getElementById("c-pop3-h").value,
             pop3_port: Number(document.getElementById("c-pop3-p").value),
+            imap_host: document.getElementById("c-imap-h").value,
+            imap_port: Number(document.getElementById("c-imap-p").value),
           }),
         });
         const line = (r) => `${r.ok ? "OK" : "FAIL"}  ${r.host}:${r.port} - ${r.detail}`;
         setCheckResult(
           "srv-check-result",
-          res.smtp.ok && res.pop3.ok,
-          `SMTP: ${line(res.smtp)}\nPOP3: ${line(res.pop3)}`
+          res.smtp.ok && res.pop3.ok && res.imap && res.imap.ok,
+          `SMTP: ${line(res.smtp)}\nPOP3: ${line(res.pop3)}${res.imap ? `\nIMAP: ${line(res.imap)}` : ""}`
         );
       } catch (e) {
         setCheckResult("srv-check-result", false, `ошибка: ${e.message}`);
@@ -1121,9 +1131,12 @@
               smtp_port: Number(document.getElementById("c-smtp-p").value),
               pop3_host: document.getElementById("c-pop3-h").value,
               pop3_port: Number(document.getElementById("c-pop3-p").value),
+              imap_host: document.getElementById("c-imap-h").value,
+              imap_port: Number(document.getElementById("c-imap-p").value),
               storage_root: document.getElementById("c-storage").value,
               smtp_auth_required: document.getElementById("c-smtp-auth").checked,
               pop3_auth_required: document.getElementById("c-pop3-auth").checked,
+              imap_auth_required: document.getElementById("c-imap-auth").checked,
             },
             webui: {
               enabled: document.getElementById("c-web-en").checked,

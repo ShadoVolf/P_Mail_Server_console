@@ -40,5 +40,20 @@ def test_static_ui_assets_served_and_local_only(tmp_path):
         static_dir = Path(__file__).resolve().parent.parent / "static"
         assert (static_dir / "app.js").is_file()
         assert (static_dir / "ws.js").is_file()
+
+        # The console must expose the IMAP service: a status tile, settings
+        # fields (host / port / auth), the journal filter and the healthcheck
+        # result line all reference IMAP.
+        app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+        for needle in (
+            "c-imap-h",
+            "c-imap-p",
+            "c-imap-auth",
+            "imap_auth_required",
+            '<option value="imap">imap</option>',
+            "s.imap.running",
+            "res.imap",
+        ):
+            assert needle in app_js, f"app.js is missing IMAP element: {needle}"
     finally:
         logger.shutdown()

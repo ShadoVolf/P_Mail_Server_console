@@ -4,8 +4,11 @@
     "smtp_port": 8010,
     "pop3_host": "127.0.0.1",
     "pop3_port": 8015,
+    "imap_host": "127.0.0.1",
+    "imap_port": 8143,
     "smtp_auth_required": true,
     "pop3_auth_required": true,
+    "imap_auth_required": true,
     "storage_root": "mail_storage"
   },
   "mailboxes": [

@@ -429,7 +429,7 @@ def create_app(
         # example "0.0.0.") would fail getaddrinfo on the next restart with
         # "getaddrinfo failed" (errno 11001 on Windows).
         for section_name, field_names in (
-            ("settings", ("smtp_host", "pop3_host")),
+            ("settings", ("smtp_host", "pop3_host", "imap_host")),
             ("webui", ("host",)),
         ):
             for field_name in field_names:
@@ -454,6 +454,8 @@ def create_app(
                 ("settings.smtp_port", prev.settings.smtp_port, nxt.settings.smtp_port),
                 ("settings.pop3_host", prev.settings.pop3_host, nxt.settings.pop3_host),
                 ("settings.pop3_port", prev.settings.pop3_port, nxt.settings.pop3_port),
+                ("settings.imap_host", prev.settings.imap_host, nxt.settings.imap_host),
+                ("settings.imap_port", prev.settings.imap_port, nxt.settings.imap_port),
                 ("settings.storage_root", prev.settings.storage_root, nxt.settings.storage_root),
                 ("webui.enabled", prev.webui.enabled, nxt.webui.enabled),
                 ("webui.host", prev.webui.host, nxt.webui.host),
@@ -495,6 +497,8 @@ def create_app(
                 ("settings.smtp_port", prev.settings.smtp_port, nxt.settings.smtp_port),
                 ("settings.pop3_host", prev.settings.pop3_host, nxt.settings.pop3_host),
                 ("settings.pop3_port", prev.settings.pop3_port, nxt.settings.pop3_port),
+                ("settings.imap_host", prev.settings.imap_host, nxt.settings.imap_host),
+                ("settings.imap_port", prev.settings.imap_port, nxt.settings.imap_port),
                 ("webui.host", prev.webui.host, nxt.webui.host),
                 ("webui.port", prev.webui.port, nxt.webui.port),
             )
@@ -864,7 +868,16 @@ def create_app(
 
     @app.post("/api/server/healthcheck", dependencies=[Depends(require_token)])
     async def server_healthcheck(payload: dict | None = Body(default=None)):
-        """SMTP/POP3 availability test (config or unsaved settings form values)."""
+        """SMTP/POP3/IMAP availability test (config or unsaved settings values).
+
+        Besides opening the TCP connection every probe READS the greeting
+        and validates the protocol banner: SMTP must answer ``220 ...``,
+        POP3 ``+OK ...`` and IMAP ``* OK ...``. A port that answers with
+        the greeting of another protocol (the classic case: the mail
+        client's SMTP setting points at the POP3 port, so "sending a test
+        letter" gets "+OK POP3 server ready" instead of "220 ... ESMTP")
+        is reported as failed with an explicit mismatch message.
+        """
         body = payload or {}
         settings = supervisor.config.settings
 
@@ -876,16 +889,38 @@ def create_app(
             host_value = str(body.get(key_host) or "").strip() or host
             return host_value, port_value
 
-        async def _probe(host: str, port: int, timeout: float = 4.0) -> tuple[bool, str]:
-            loop = asyncio.get_running_loop()
+        async def _probe(host: str, port: int, protocol: str, expect: str, timeout: float = 4.0) -> tuple[bool, str]:
+            """Connect, read the greeting, validate its protocol prefix."""
             try:
-                _, writer = await asyncio.wait_for(
+                reader, writer = await asyncio.wait_for(
                     asyncio.open_connection(host, port), timeout=timeout
                 )
-                writer.close()
-                return True, "соединение установлено"
             except Exception as exc:
                 return False, str(exc)[:160]
+            try:
+                # Read the banner so a mismatch can be named precisely;
+                # draining it also avoids the RST noise (WinError 10054)
+                # that an abrupt close-without-reading used to cause.
+                try:
+                    raw = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                    banner = raw.decode("utf-8", "backslashreplace").rstrip("\r\n")
+                except Exception:
+                    banner = ""
+                if not banner:
+                    return False, f"порт {port} открыт, но приветствие не получено"
+                if not banner.startswith(expect):
+                    return (
+                        False,
+                        f"порт {port} отвечает '{banner[:60]}' — это не {protocol} "
+                        f"(ожидалось '{expect}...'); проверьте порт в клиенте/настройках",
+                    )
+                return True, f"{protocol}: {banner[:80]}"
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
 
         def _probe_target(listen_host: str) -> str:
             """Turn a listen host into a dialable probe target.
@@ -898,17 +933,21 @@ def create_app(
 
         smtp_host, smtp_port = _host_port("smtp_host", "smtp_port", settings.smtp_host, settings.smtp_port)
         pop3_host, pop3_port = _host_port("pop3_host", "pop3_port", settings.pop3_host, settings.pop3_port)
+        imap_host, imap_port = _host_port("imap_host", "imap_port", settings.imap_host, settings.imap_port)
         smtp_probe = _probe_target(smtp_host)
         pop3_probe = _probe_target(pop3_host)
-        smtp_ok, smtp_detail = await _probe(smtp_probe, smtp_port)
-        pop3_ok, pop3_detail = await _probe(pop3_probe, pop3_port)
+        imap_probe = _probe_target(imap_host)
+        smtp_ok, smtp_detail = await _probe(smtp_probe, smtp_port, "SMTP", "220")
+        pop3_ok, pop3_detail = await _probe(pop3_probe, pop3_port, "POP3", "+OK")
+        imap_ok, imap_detail = await _probe(imap_probe, imap_port, "IMAP", "* OK")
         result = {
             "smtp": {"ok": smtp_ok, "host": smtp_host, "probe": smtp_probe, "port": smtp_port, "detail": smtp_detail},
             "pop3": {"ok": pop3_ok, "host": pop3_host, "probe": pop3_probe, "port": pop3_port, "detail": pop3_detail},
+            "imap": {"ok": imap_ok, "host": imap_host, "probe": imap_probe, "port": imap_port, "detail": imap_detail},
         }
         logger.log_event(
             "INFO", "web", "server_healthcheck",
-            f"smtp={smtp_ok} pop3={pop3_ok}",
+            f"smtp={smtp_ok} pop3={pop3_ok} imap={imap_ok}",
         )
         return result
 

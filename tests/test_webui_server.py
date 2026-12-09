@@ -175,3 +175,80 @@ async def test_healthcheck_probes_loopback_for_wildcard_hosts(tmp_path):
         if sup.state == "RUNNING":
             sup.stop("web")
         logger.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_healthcheck_validates_protocol_greeting(tmp_path):
+    """The healthcheck must read the banner and flag wrong-protocol ports.
+
+    Regression for the production incident: the mail client's SMTP setting
+    pointed at the POP3 port, so "sending a test letter" reported
+    "+OK POP3 server ready" coming from the SMTP server. The probe now
+    reads the greeting and fails with an explicit mismatch message.
+    """
+    smtp_port = _free_port()
+    pop3_port = _free_port()
+    imap_port = _free_port()
+    cfg = build_config(
+        {
+            "settings": {
+                "smtp_port": smtp_port,
+                "pop3_port": pop3_port,
+                "imap_port": imap_port,
+                "storage_root": str(tmp_path / "mail"),
+            },
+            "mailboxes": [{"login": "alice", "password": "pw", "domain": "example.local"}],
+            "database": {"enabled": True, "url": f"sqlite:///{tmp_path / 'test.db'}"},
+        }
+    )
+    cfg_path = tmp_path / "config.json"
+    save_config_atomic(cfg_path, cfg)
+    storage = MailStorage(cfg.settings.storage_root)
+    logger = DbLogger(url=cfg.database.url, enabled=True, write_interval=0.1)
+    sup = ServerSupervisor(cfg, storage, logger=logger)
+    app = create_app(cfg_path, sup, storage, logger)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            started = await client.post("/api/server/start")
+            assert started.status_code == 200
+
+            # All three services answer with their own protocol greeting.
+            probe = (await client.post("/api/server/healthcheck")).json()
+            assert probe["smtp"]["ok"] is True
+            assert probe["pop3"]["ok"] is True
+            assert probe["imap"]["ok"] is True
+
+            # SMTP pointed at the POP3 port: TCP succeeds but the banner
+            # is POP3, so the check must fail with a precise message.
+            probe = (
+                await client.post(
+                    "/api/server/healthcheck",
+                    json={"smtp_port": pop3_port},
+                )
+            ).json()
+            assert probe["smtp"]["ok"] is False
+            assert "не SMTP" in probe["smtp"]["detail"]
+            assert "+OK" in probe["smtp"]["detail"]
+
+            # POP3 pointed at the IMAP port: same idea, opposite direction.
+            probe = (
+                await client.post(
+                    "/api/server/healthcheck",
+                    json={"pop3_port": imap_port},
+                )
+            ).json()
+            assert probe["pop3"]["ok"] is False
+            assert "не POP3" in probe["pop3"]["detail"]
+
+            # A closed port still reports a connection failure honestly.
+            probe = (
+                await client.post(
+                    "/api/server/healthcheck",
+                    json={"imap_port": _free_port()},
+                )
+            ).json()
+            assert probe["imap"]["ok"] is False
+    finally:
+        if sup.state == "RUNNING":
+            sup.stop("web")
+        logger.shutdown()

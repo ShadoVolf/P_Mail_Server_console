@@ -487,3 +487,40 @@ def test_malformed_host_typo_binds_all_interfaces(storage, capsys):
     out = capsys.readouterr().out.splitlines()
     assert any("malformed IPv4" in line for line in out)
     assert any("POP3 listening on 0.0.0.0:" in line for line in out)
+
+
+# --- wrong-protocol hints and address logins (IMAP client support) --------
+
+
+def test_imap_probe_on_pop3_port_gets_hint(auth_server):
+    """An IMAP-tagged probe like ``68 capability`` on the POP3 port gets
+    an error that names the real problem instead of a generic state error.
+
+    This is the exact pattern a mail client left in the production log:
+    it pointed its IMAP settings at the POP3 port, received the POP3
+    greeting and sent "68 capability" into the session.
+    """
+    replies = _raw_exchange(auth_server.host, auth_server.port, ["68 capability"])
+    assert replies[0].startswith("+OK POP3 server ready")
+    assert replies[1].startswith("-ERR command 68 not valid")
+    assert "speaks POP3" in replies[1]
+    assert "imap_port" in replies[1]
+
+
+def test_smtp_word_on_pop3_port_gets_no_hint(auth_server):
+    """A POP3 command in the wrong state must keep the plain error text."""
+    replies = _raw_exchange(auth_server.host, auth_server.port, ["RETR 1"])
+    assert replies[1] == "-ERR command RETR not valid in AUTHORIZATION state"
+
+
+def test_user_accepts_full_address(auth_server, storage):
+    """USER login@domain logs in the local part of the address."""
+    storage.save_message("alice", MSG_ALICE_1)
+    replies = _raw_exchange(
+        auth_server.host,
+        auth_server.port,
+        ["USER alice@example.local", "PASS secret-alice", "STAT"],
+    )
+    assert replies[1] == "+OK user alice accepted"
+    assert replies[2].startswith("+OK logged in")
+    assert replies[3] == f"+OK 1 {len(MSG_ALICE_1)}"

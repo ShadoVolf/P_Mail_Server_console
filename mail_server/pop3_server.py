@@ -82,6 +82,30 @@ def _parse_int(text: str) -> int | None:
     return int(text)
 
 
+# IMAP command words: used to give a helpful hint when an IMAP-tagged
+# probe arrives on the POP3 port (see _imap_hint).
+_IMAP_WORDS = frozenset({
+    "capability", "authenticate", "select", "examine", "list", "lsub",
+    "status", "append", "create", "delete", "rename", "subscribe",
+    "unsubscribe", "check", "close", "expunge", "search", "fetch",
+    "store", "copy", "uid", "logout", "namespace", "idle",
+})
+
+
+def _imap_hint(cmd: str, args: list[str]) -> str:
+    """Hint for IMAP-tagged commands arriving on the POP3 port.
+
+    Some mail clients (and scripts) probe the server with IMAP commands
+    like ``68 capability``; the numeric tag then shows up as the POP3
+    command word and the generic error message confuses users. A short
+    hint names the real problem: this port speaks POP3, not IMAP.
+    """
+    words = {cmd.lower()} | {arg.lower() for arg in args}
+    if words & _IMAP_WORDS:
+        return "; this port speaks POP3, IMAP is served on the imap_port"
+    return ""
+
+
 class _POP3Session:
     """State machine for one connected POP3 client."""
 
@@ -200,7 +224,8 @@ class _POP3Session:
             elif cmd == "PASS":
                 await self._handle_pass(raw_line)
             else:
-                await self._send_err(f"command {cmd} not valid in AUTHORIZATION state")
+                hint = _imap_hint(cmd, args)
+                await self._send_err(f"command {cmd} not valid in AUTHORIZATION state{hint}")
             return False
 
         # TRANSACTION state
@@ -233,7 +258,12 @@ class _POP3Session:
             self._pending_user = None
             await self._send_err("usage: USER <login>")
             return
-        mailbox = self._config.mailbox(args[0])
+        # Accept both the plain login and the full address
+        # (login@domain): the local part before the last '@'.
+        login = args[0]
+        if "@" in login:
+            login = login.rsplit("@", 1)[0]
+        mailbox = self._config.mailbox(login)
         if mailbox is None:
             self._pending_user = None
             await self._send_err("no such mailbox")
