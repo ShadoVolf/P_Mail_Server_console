@@ -145,6 +145,19 @@
     "timeout_seconds": 60,
     "max_text_length": 4000
   },
+  "alert": {
+    "enabled": true,
+    "url": "http://127.0.0.1:8085/alert",
+    "token": "",
+    "source": "P Mail Server",
+    "min_level": "warning",
+    "llm_categories": ["error", "warning"],
+    "llm_min_severity": 0,
+    "timeout_seconds": 10,
+    "retries": 2,
+    "dedup_seconds": 300,
+    "rate_limit_per_minute": 30
+  },
   "archive": {
     "root": "archives",
     "auto_daily_time": "03:00",

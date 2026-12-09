@@ -1039,6 +1039,42 @@
             <div class="field"><label>Retention (дней)</label><input id="c-arch-ret" type="number" value="${cfg.archive.retention_days}" /></div>
           </div>
         </div>
+        <div class="panel">
+          <div class="panel-header"><h2>Оповещения в чат-бот (alert → RoketBot)</h2></div>
+          <div class="panel-body form-grid">
+            <div class="field"><label><input type="checkbox" id="c-alert-en" ${cfg.alert.enabled ? "checked" : ""} /> Отправлять предупреждения и ошибки в чат-бот</label></div>
+            <div class="field"><label>Alert URL (RoketBot POST /alert)</label><input id="c-alert-url" value="${esc(cfg.alert.url)}" placeholder="ip-робота:8085/alert" /></div>
+            <div class="field"><label>Token (X-Alert-Token, если задан на боте)</label><input id="c-alert-token" type="password" value="${esc(cfg.alert.token)}" /></div>
+            <div class="field"><label>Имя отправителя (source)</label><input id="c-alert-source" value="${esc(cfg.alert.source)}" /></div>
+            <div class="field">
+              <label>Порог собственных событий (min_level)</label>
+              <select id="c-alert-min-level">
+                <option value="info" ${cfg.alert.min_level === "info" ? "selected" : ""}>info — все события</option>
+                <option value="warning" ${cfg.alert.min_level === "warning" ? "selected" : ""}>warning — предупреждения и ошибки</option>
+                <option value="error" ${cfg.alert.min_level === "error" ? "selected" : ""}>error — только ошибки</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Категории писем от LLM (llm_categories)</label>
+              <div style="display:flex;gap:16px;">
+                <label><input type="checkbox" id="c-alert-cat-error" ${(cfg.alert.llm_categories || []).includes("error") ? "checked" : ""} /> error</label>
+                <label><input type="checkbox" id="c-alert-cat-warning" ${(cfg.alert.llm_categories || []).includes("warning") ? "checked" : ""} /> warning</label>
+              </div>
+            </div>
+            <div class="field"><label>Минимальная серьёзность LLM (0-5)</label><input id="c-alert-sev" type="number" min="0" max="5" value="${cfg.alert.llm_min_severity}" /></div>
+            <div class="field"><label>Таймаут запроса (с)</label><input id="c-alert-timeout" type="number" min="1" value="${cfg.alert.timeout_seconds}" /></div>
+            <div class="field"><label>Повторы при ошибке</label><input id="c-alert-retries" type="number" min="0" value="${cfg.alert.retries}" /></div>
+            <div class="field"><label>Подавление дублей (с)</label><input id="c-alert-dedup" type="number" min="0" value="${cfg.alert.dedup_seconds}" /></div>
+            <div class="field"><label>Лимит сообщений в минуту</label><input id="c-alert-rate" type="number" min="1" value="${cfg.alert.rate_limit_per_minute}" /></div>
+            <div class="field">
+              <label>Проверка alert-сервера</label>
+              <button type="button" class="btn btn-ghost" id="btn-check-alert">Отправить тестовое сообщение</button>
+            </div>
+            <div class="field full" style="grid-column:1/-1;">
+              <div id="alert-check-result" class="mono muted" style="font-size:12px;white-space:pre-wrap;" hidden></div>
+            </div>
+          </div>
+        </div>
       </form>`;
 
     const showRestart = (fields) => {
@@ -1120,6 +1156,26 @@
       } finally { btn.disabled = false; }
     };
 
+    document.getElementById("btn-check-alert").onclick = async () => {
+      const btn = document.getElementById("btn-check-alert");
+      btn.disabled = true;
+      try {
+        // The test endpoint uses the SAVED alert settings: press «Сохранить»
+        // first if the form values were changed but not saved.
+        const res = await api("/api/alert/test", {
+          method: "POST",
+          body: JSON.stringify({ level: "info" }),
+        });
+        setCheckResult(
+          "alert-check-result",
+          res.ok,
+          res.ok ? res.detail : `alert-сервер недоступен: ${res.error}`
+        );
+      } catch (e) {
+        setCheckResult("alert-check-result", false, `ошибка: ${e.message}`);
+      } finally { btn.disabled = false; }
+    };
+
     document.getElementById("form-cfg").onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -1164,6 +1220,22 @@
               root: document.getElementById("c-arch-root").value,
               auto_daily_time: document.getElementById("c-arch-time").value,
               retention_days: Number(document.getElementById("c-arch-ret").value),
+            },
+            alert: {
+              enabled: document.getElementById("c-alert-en").checked,
+              url: document.getElementById("c-alert-url").value,
+              token: document.getElementById("c-alert-token").value,
+              source: document.getElementById("c-alert-source").value,
+              min_level: document.getElementById("c-alert-min-level").value,
+              llm_categories: [
+                ...(document.getElementById("c-alert-cat-error").checked ? ["error"] : []),
+                ...(document.getElementById("c-alert-cat-warning").checked ? ["warning"] : []),
+              ],
+              llm_min_severity: Number(document.getElementById("c-alert-sev").value),
+              timeout_seconds: Number(document.getElementById("c-alert-timeout").value),
+              retries: Number(document.getElementById("c-alert-retries").value),
+              dedup_seconds: Number(document.getElementById("c-alert-dedup").value),
+              rate_limit_per_minute: Number(document.getElementById("c-alert-rate").value),
             },
           }),
         });

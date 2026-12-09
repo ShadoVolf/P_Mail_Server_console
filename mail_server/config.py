@@ -8,7 +8,10 @@ import re
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
+_ALERT_MIN_LEVELS = ("info", "warning", "error")
+_ALERT_LLM_CATEGORIES = ("error", "warning")
 _LOGIN_RE = re.compile(r"^[a-z0-9._-]+$")
 _FORBIDDEN_LOGINS = {".", ".."}
 _LOGIN_HINT = "allowed characters: a-z 0-9 . _ -"
@@ -83,6 +86,28 @@ class LlmSettings:
 
 
 @dataclass(frozen=True)
+class AlertSettings:
+    """Chat-bot alerting (RoketBot alert HTTP server, POST /alert).
+
+    ``min_level`` filters the server's own log events (info | warning |
+    error); ``llm_categories`` selects which LLM classification results are
+    forwarded; ``llm_min_severity`` (0-5) filters them by severity.
+    """
+
+    enabled: bool = False
+    url: str = "http://127.0.0.1:8085/alert"
+    token: str = ""
+    source: str = "P Mail Server"
+    min_level: str = "warning"
+    llm_categories: tuple[str, ...] = ("error", "warning")
+    llm_min_severity: int = 0
+    timeout_seconds: int = 10
+    retries: int = 2
+    dedup_seconds: int = 300
+    rate_limit_per_minute: int = 30
+
+
+@dataclass(frozen=True)
 class ArchiveSettings:
     root: str = "archives"
     auto_daily_time: str = "03:00"
@@ -98,6 +123,7 @@ class Config:
     webui: WebUISettings = field(default_factory=WebUISettings)
     database: DatabaseSettings = field(default_factory=DatabaseSettings)
     llm: LlmSettings = field(default_factory=LlmSettings)
+    alert: AlertSettings = field(default_factory=AlertSettings)
     archive: ArchiveSettings = field(default_factory=ArchiveSettings)
 
     def mailbox(self, login: str) -> Mailbox | None:
@@ -249,6 +275,60 @@ def _build_llm(data: dict) -> LlmSettings:
     return LlmSettings(**kwargs)
 
 
+def _build_alert(data: dict) -> AlertSettings:
+    raw = data.get("alert", {})
+    if not isinstance(raw, dict):
+        raise ConfigError("alert must be an object")
+    kwargs: dict = {}
+    if "enabled" in raw:
+        kwargs["enabled"] = _require_bool(raw["enabled"], "alert.enabled")
+    if "url" in raw:
+        url = _require_str(raw["url"], "alert.url")
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ConfigError("alert.url must be an absolute http(s) URL, e.g. http://host:8085/alert")
+        kwargs["url"] = url
+    if "token" in raw:
+        kwargs["token"] = _require_str(raw["token"], "alert.token", allow_empty=True)
+    if "source" in raw:
+        kwargs["source"] = _require_str(raw["source"], "alert.source")
+    if "min_level" in raw:
+        val = _require_str(raw["min_level"], "alert.min_level").lower()
+        if val not in _ALERT_MIN_LEVELS:
+            raise ConfigError(
+                f"alert.min_level must be one of: {', '.join(_ALERT_MIN_LEVELS)}"
+            )
+        kwargs["min_level"] = val
+    if "llm_categories" in raw:
+        raw_cats = raw["llm_categories"]
+        # list from config.json, tuple from config_to_dict() in the web UI
+        if not isinstance(raw_cats, (list, tuple)) or not all(isinstance(c, str) for c in raw_cats):
+            raise ConfigError("alert.llm_categories must be an array of strings")
+        cats = tuple(dict.fromkeys(c.strip().lower() for c in raw_cats if c.strip()))
+        unknown = [c for c in cats if c not in _ALERT_LLM_CATEGORIES]
+        if unknown:
+            raise ConfigError(
+                f"alert.llm_categories accepts only: {', '.join(_ALERT_LLM_CATEGORIES)}; got {', '.join(unknown)}"
+            )
+        kwargs["llm_categories"] = cats
+    if "llm_min_severity" in raw:
+        val = _require_int(raw["llm_min_severity"], "alert.llm_min_severity", 0)
+        if val > 5:
+            raise ConfigError("alert.llm_min_severity must be between 0 and 5")
+        kwargs["llm_min_severity"] = val
+    if "timeout_seconds" in raw:
+        kwargs["timeout_seconds"] = _require_int(raw["timeout_seconds"], "alert.timeout_seconds", 1)
+    if "retries" in raw:
+        kwargs["retries"] = _require_int(raw["retries"], "alert.retries", 0)
+    if "dedup_seconds" in raw:
+        kwargs["dedup_seconds"] = _require_int(raw["dedup_seconds"], "alert.dedup_seconds", 0)
+    if "rate_limit_per_minute" in raw:
+        kwargs["rate_limit_per_minute"] = _require_int(
+            raw["rate_limit_per_minute"], "alert.rate_limit_per_minute", 1
+        )
+    return AlertSettings(**kwargs)
+
+
 def _build_archive(data: dict) -> ArchiveSettings:
     raw = data.get("archive", {})
     if not isinstance(raw, dict):
@@ -275,6 +355,7 @@ def build_config(data: dict) -> Config:
         webui=_build_webui(data),
         database=_build_database(data),
         llm=_build_llm(data),
+        alert=_build_alert(data),
         archive=_build_archive(data),
     )
 
@@ -300,6 +381,7 @@ def config_to_dict(cfg: Config) -> dict:
         "webui": asdict(cfg.webui),
         "database": asdict(cfg.database),
         "llm": asdict(cfg.llm),
+        "alert": asdict(cfg.alert),
         "archive": asdict(cfg.archive),
     }
 
@@ -349,6 +431,20 @@ def mask_config(cfg: Config) -> dict:
             "model": cfg.llm.model,
             "timeout_seconds": cfg.llm.timeout_seconds,
             "max_text_length": cfg.llm.max_text_length,
+        },
+        "alert": {
+            "enabled": cfg.alert.enabled,
+            "url": cfg.alert.url,
+            "token": "***" if cfg.alert.token else "",
+            "has_token": bool(cfg.alert.token),
+            "source": cfg.alert.source,
+            "min_level": cfg.alert.min_level,
+            "llm_categories": list(cfg.alert.llm_categories),
+            "llm_min_severity": cfg.alert.llm_min_severity,
+            "timeout_seconds": cfg.alert.timeout_seconds,
+            "retries": cfg.alert.retries,
+            "dedup_seconds": cfg.alert.dedup_seconds,
+            "rate_limit_per_minute": cfg.alert.rate_limit_per_minute,
         },
         "archive": asdict(cfg.archive),
     }

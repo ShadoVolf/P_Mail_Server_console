@@ -26,6 +26,7 @@ from pathlib import Path
 import uvicorn
 
 from mail_server import console
+from mail_server.alerts import AlertClient
 from mail_server.config import Config, ConfigError, load_config, save_config_atomic
 from mail_server.db_log import DbLogger
 from mail_server.db_users import sync_mailboxes_from_db
@@ -151,6 +152,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     )
     console.set_sink(lambda lvl, comp, evt, det: logger.log_event(lvl, comp, evt, det))
 
+    # RoketBot alert client: forwards the server's own WARN/ERROR events and
+    # LLM-detected error/warning classifications to the chat bot. Created
+    # unconditionally so enabling it in the web console works without a
+    # restart; internally a no-op while alert.enabled is false.
+    alert_client = AlertClient(config.alert)
+    logger.add_ws_listener(alert_client.handle_log_event)
+
     if db_cfg.enabled and db_cfg.url:
         logger.log_event(
             "INFO",
@@ -162,12 +170,12 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         for item in sync_report.get("added", []):
             logger.log_event("INFO", "serve", "mailbox_imported", f"login={item['login']} domain={item['domain']}")
 
-    llm_worker = LlmWorker(config.llm, storage, logger)
+    llm_worker = LlmWorker(config.llm, storage, logger, alert_client=alert_client)
     supervisor = ServerSupervisor(config, storage, logger=logger, on_message=llm_worker.enqueue)
 
     web_server = None
     if config.webui.enabled:
-        app = create_app(args.config, supervisor, storage, logger, llm_worker)
+        app = create_app(args.config, supervisor, storage, logger, llm_worker, alert_client)
         web_server = uvicorn.Server(
             uvicorn.Config(
                 app,
@@ -212,6 +220,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             if supervisor.state == "RUNNING":
                 supervisor.stop("serve")
             console.set_sink(None)
+            alert_client.stop()
             logger.shutdown()
         return 0
 
@@ -227,6 +236,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         if supervisor.state == "RUNNING":
             supervisor.stop("serve")
         console.set_sink(None)
+        alert_client.stop()
         logger.shutdown()
     return 0
 
