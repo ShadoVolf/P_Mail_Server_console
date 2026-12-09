@@ -1,171 +1,86 @@
-"""Command line entry point (step 7): ``python -m mail_server``.
+"""Entry point for P Mail Server.
 
-Subcommands (PLAN.md, section 7, step 7):
+The application runs WITHOUT command-line subcommands: launching it (the
+frozen exe, ``python -m mail_server``) starts the SMTP, POP3 and web UI
+servers right away. All management (mailboxes, messages, archives, logs,
+settings) is done through the web interface; the console only shows its
+link, for example::
 
-* ``serve`` -- load the configuration, start the SMTP and POP3
-  servers together and run until Ctrl+C (SIGINT) or SIGTERM; both
-  servers are then stopped in reverse order and the process exits
-  with code 0.
-* ``send``  -- send one message through the console SMTP client
-  (``clients.send_message``). ``--host`` and ``--port`` default to
-  the SMTP settings of the configuration file.
-* ``fetch`` -- download one mailbox through the console POP3 client
-  (``clients.fetch_messages``) and print every message (or a one
-  line listing with ``--list-only``). ``--host`` and ``--port``
-  default to the POP3 settings of the configuration file.
+    [12:00:00] Web console: http://127.0.0.1:8089
 
-``--config`` defaults to ``config.json`` in the current directory.
-Exit codes: 0 on success, 1 on a runtime error (connection refused,
-rejected AUTH, refused recipient, wrong POP3 password), 2 on a
-configuration error (the server never starts, PLAN.md section 4.2).
-All output goes through ``mail_server.console`` and is ASCII only.
+The config file is looked up next to the exe file in a frozen (PyInstaller)
+build, or in the current working directory when running from source.
+For backward compatibility a leading legacy "serve" argument is accepted
+and ignored; there are no other commands any more.
 """
 
 from __future__ import annotations
 
 import argparse
-import poplib
+import os
 import signal
-import smtplib
+import sys
 import threading
+from pathlib import Path
 
-from mail_server import clients, console
-from mail_server.config import Config, ConfigError, load_config
-from mail_server.pop3_server import POP3Server
-from mail_server.smtp_server import SMTPServer
+import uvicorn
+
+from mail_server import console
+from mail_server.config import Config, ConfigError, load_config, save_config_atomic
+from mail_server.db_log import DbLogger
+from mail_server.db_users import sync_mailboxes_from_db
+from mail_server.llm import LlmWorker
 from mail_server.storage import MailStorage
+from mail_server.supervisor import ServerSupervisor
+from mail_server.webapp import create_app
 
 DEFAULT_CONFIG = "config.json"
-
-# How long the serve loop sleeps between checks for a stop signal.
 _POLL_SECONDS = 0.2
 
 
-def _non_negative_int(value: str) -> int:
-    """argparse type: an integer >= 0 (for --limit and --top)."""
-    try:
-        number = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{value!r} is not an integer") from None
-    if number < 0:
-        raise argparse.ArgumentTypeError(f"{number} is negative")
-    return number
+def _frozen_exe_dir() -> Path | None:
+    """Directory of the frozen executable, or None when running unpackaged."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return None
+
+
+def default_config_path() -> str:
+    """Default config location.
+
+    In a frozen (PyInstaller) build the config lives next to the exe file
+    itself, never inside the PyInstaller bundle/temp directory. When running
+    from source the previous behaviour is kept: config.json in the current
+    working directory.
+    """
+    exe_dir = _frozen_exe_dir()
+    if exe_dir is not None:
+        return str(exe_dir / DEFAULT_CONFIG)
+    return DEFAULT_CONFIG
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the argparse parser with serve / send / fetch."""
     parser = argparse.ArgumentParser(
-        prog="python -m mail_server",
+        prog="P Mail Server",
         description=(
-            "Simple training mail server: SMTP + POP3, "
-            "local delivery only, ASCII console output."
+            "Training mail server: SMTP + POP3 + web UI. The servers start "
+            "automatically; manage them through the web interface whose link "
+            "is printed to the console."
         ),
     )
-    subparsers = parser.add_subparsers(
-        dest="command", required=True, metavar="COMMAND"
-    )
-
-    serve = subparsers.add_parser(
-        "serve", help="run the SMTP and POP3 servers until Ctrl+C"
-    )
-    serve.add_argument(
+    parser.add_argument(
         "--config",
-        default=DEFAULT_CONFIG,
+        default=default_config_path(),
         metavar="FILE",
-        help=f"configuration file (default: {DEFAULT_CONFIG})",
+        help=(
+            "path to config.json (default: next to the exe file in a frozen "
+            "build, config.json in the current directory otherwise)"
+        ),
     )
-    serve.set_defaults(func=_cmd_serve)
-
-    send = subparsers.add_parser("send", help="send one message over SMTP")
-    send.add_argument(
-        "--config",
-        default=DEFAULT_CONFIG,
-        metavar="FILE",
-        help=f"configuration file (default: {DEFAULT_CONFIG})",
-    )
-    send.add_argument(
-        "--from",
-        dest="sender",
-        required=True,
-        metavar="ADDRESS",
-        help="envelope and header sender",
-    )
-    send.add_argument(
-        "--to",
-        dest="recipient",
-        required=True,
-        metavar="ADDRESS",
-        help="recipient mailbox address",
-    )
-    send.add_argument("--subject", default="", help="Subject header (default: empty)")
-    send.add_argument("--body", default="", help="message body text (default: empty)")
-    send.add_argument(
-        "--host",
-        default=None,
-        help="override settings.smtp_host of the config file",
-    )
-    send.add_argument(
-        "--port",
-        type=int,
-        default=None,
-        help="override settings.smtp_port of the config file",
-    )
-    send.add_argument("--user", default=None, help="login for SMTP AUTH")
-    send.add_argument("--password", default=None, help="password for SMTP AUTH")
-    send.set_defaults(func=_cmd_send)
-
-    fetch = subparsers.add_parser("fetch", help="download and print one mailbox")
-    fetch.add_argument(
-        "--config",
-        default=DEFAULT_CONFIG,
-        metavar="FILE",
-        help=f"configuration file (default: {DEFAULT_CONFIG})",
-    )
-    fetch.add_argument("--user", required=True, help="mailbox login")
-    fetch.add_argument("--password", default=None, help="mailbox password")
-    fetch.add_argument(
-        "--host",
-        default=None,
-        help="override settings.pop3_host of the config file",
-    )
-    fetch.add_argument(
-        "--port",
-        type=int,
-        default=None,
-        help="override settings.pop3_port of the config file",
-    )
-    fetch.add_argument(
-        "--limit",
-        type=_non_negative_int,
-        default=None,
-        metavar="N",
-        help="download only the first N messages",
-    )
-    fetch.add_argument(
-        "--top",
-        type=_non_negative_int,
-        default=None,
-        metavar="N",
-        help="fetch headers and the first N body lines (TOP)",
-    )
-    fetch.add_argument(
-        "--delete",
-        action="store_true",
-        help="delete the fetched messages on the server",
-    )
-    fetch.add_argument(
-        "--list-only",
-        dest="list_only",
-        action="store_true",
-        help="print one line per message instead of the full messages",
-    )
-    fetch.set_defaults(func=_cmd_fetch)
-
     return parser
 
 
 def _load_config(path: str) -> Config | None:
-    """Load the configuration; print a ConfigError and return None."""
     try:
         return load_config(path)
     except ConfigError as exc:
@@ -174,146 +89,171 @@ def _load_config(path: str) -> Config | None:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    """Run the SMTP and POP3 servers until SIGINT or SIGTERM."""
     config = _load_config(args.config)
     if config is None:
         return 2
 
-    console.log(
-        f"serve: {len(config.mailboxes)} mailbox(es) from {args.config}"
-    )
-    storage = MailStorage(config.settings.storage_root)
-    smtp = SMTPServer(config, storage)
-    pop = POP3Server(config, storage)
+    # First start / migration: import mailboxes from the users DB when it is
+    # reachable, otherwise keep the locally configured mailboxes unchanged.
+    db_cfg = config.database
+    sync_report: dict = {"connected": False, "added": [], "reason": ""}
+    users_db = None
+    if db_cfg.enabled and db_cfg.url:
+        new_cfg, sync_report = sync_mailboxes_from_db(
+            db_cfg.url, config, connect_timeout=db_cfg.connect_timeout_seconds
+        )
+        if new_cfg is not None:
+            save_config_atomic(args.config, new_cfg)
+            config = new_cfg
+        if sync_report.get("connected"):
+            console.log(f"serve: db sync done, mailboxes imported: {len(sync_report['added'])}")
+            try:
+                from mail_server.db_users import UsersDb
 
-    # Install the stop handlers before the servers start, so a signal
-    # that arrives right after the ports open still shuts down cleanly.
+                users_db = UsersDb(db_cfg.url, db_cfg.connect_timeout_seconds)
+            except Exception as exc:
+                console.warn(f"serve: users db unavailable ({str(exc)[:80]})")
+                users_db = None
+        else:
+            console.warn(f"serve: db sync skipped ({str(sync_report.get('reason', ''))[:80]}); using local mailboxes")
+
+    storage = MailStorage(config.settings.storage_root)
+    for box in config.mailboxes:
+        storage.mailbox_dir(box.login)
+
+    # Automatic registration of the system mailboxes (log / warnings /
+    # errors) in the config and the mail_server_mailboxes table; the
+    # descriptions are generated by the LLM when it is configured.
+    try:
+        from mail_server.system_boxes import run_ensure_system_mailboxes
+
+        new_cfg, sys_report = run_ensure_system_mailboxes(
+            config,
+            args.config,
+            storage=storage,
+            users_db=users_db,
+            logger=None,
+        )
+        if new_cfg is not None:
+            config = new_cfg
+        for login in sys_report["added_local"]:
+            console.log(f"serve: system mailbox '{login}' registered")
+        for login, reason in sys_report["db_skipped"].items():
+            console.warn(f"serve: system mailbox '{login}' db row skipped: {reason[:60]}")
+    except Exception as exc:
+        console.warn(f"serve: system mailbox registration skipped ({str(exc)[:80]})")
+
+    logger = DbLogger(
+        url=config.database.url,
+        enabled=config.database.enabled,
+        write_interval=config.database.write_interval_seconds,
+        connect_timeout=config.database.connect_timeout_seconds,
+    )
+    console.set_sink(lambda lvl, comp, evt, det: logger.log_event(lvl, comp, evt, det))
+
+    if db_cfg.enabled and db_cfg.url:
+        logger.log_event(
+            "INFO",
+            "serve",
+            "db_mailbox_sync",
+            f"table={sync_report.get('source_table', 'n/a')} connected={sync_report.get('connected')}"
+            f" added={len(sync_report.get('added', []))} reason={str(sync_report.get('reason', ''))[:80]}",
+        )
+        for item in sync_report.get("added", []):
+            logger.log_event("INFO", "serve", "mailbox_imported", f"login={item['login']} domain={item['domain']}")
+
+    llm_worker = LlmWorker(config.llm, storage, logger)
+    supervisor = ServerSupervisor(config, storage, logger=logger, on_message=llm_worker.enqueue)
+
+    web_server = None
+    if config.webui.enabled:
+        app = create_app(args.config, supervisor, storage, logger, llm_worker)
+        web_server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host=config.webui.host,
+                port=config.webui.port,
+                log_level="warning",
+            )
+        )
+
     stop_requested = threading.Event()
 
-    def _request_stop(_signum: int, _frame: object) -> None:
-        stop_requested.set()
+    def _on_stop_signal(sig, frame):
+        console.log("serve: stop signal received, shutting down")
+        if web_server is not None:
+            web_server.handle_exit(sig, frame)
+        else:
+            stop_requested.set()
 
+    # Signal handlers are installed BEFORE the servers start, so an early
+    # SIGINT/SIGTERM cannot kill the process between "ports open" and
+    # "handlers installed" (uvicorn installs its own handlers only inside
+    # run(); plan_ui.md, section 1: console mode behaviour must not change).
     previous_handlers: dict[int, object] = {}
-    for signum in (signal.SIGINT, signal.SIGTERM):
+    for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            previous_handlers[signum] = signal.signal(signum, _request_stop)
+            previous_handlers[sig] = signal.signal(sig, _on_stop_signal)
         except ValueError:  # not the main thread; keep default behaviour
             pass
 
     try:
-        try:
-            smtp.start()
-        except Exception as exc:
-            console.err(f"serve: cannot start SMTP server: {exc}")
-            return 1
-        try:
-            pop.start()
-        except Exception as exc:
-            smtp.stop()
-            console.err(f"serve: cannot start POP3 server: {exc}")
-            return 1
+        supervisor.start("serve")
+    except Exception as exc:
+        console.err(f"serve: {exc}")
+        logger.shutdown()
+        return 1
 
+    if web_server is not None:
+        console.log(f"Web console: http://{config.webui.host}:{config.webui.port}")
+        try:
+            web_server.run()
+        finally:
+            if supervisor.state == "RUNNING":
+                supervisor.stop("serve")
+            console.set_sink(None)
+            logger.shutdown()
+        return 0
+
+    try:
         console.log("serve: press Ctrl+C to stop")
         while not stop_requested.wait(timeout=_POLL_SECONDS):
             pass
-        console.log("serve: stop signal received, shutting down")
     except KeyboardInterrupt:  # SIGINT before the handler was installed
         console.log("serve: interrupt received, shutting down")
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
-
-    pop.stop()
-    smtp.stop()
-    console.log("serve: mail server stopped")
-    return 0
-
-
-def _cmd_send(args: argparse.Namespace) -> int:
-    """Send one message with the console SMTP client."""
-    config = _load_config(args.config)
-    if config is None:
-        return 2
-    host = args.host if args.host is not None else config.settings.smtp_host
-    port = args.port if args.port is not None else config.settings.smtp_port
-    try:
-        refused = clients.send_message(
-            host,
-            port,
-            args.sender,
-            args.recipient,
-            args.subject,
-            args.body,
-            user=args.user,
-            password=args.password,
-        )
-    except (smtplib.SMTPException, OSError) as exc:
-        console.err(f"send: {type(exc).__name__}: {exc}")
-        return 1
-    # send_message has already printed the details of every refused
-    # recipient through console.err.
-    return 1 if refused else 0
-
-
-def _proto_error_text(exc: poplib.error_proto) -> str:
-    """poplib.error_proto message as printable text (bytes or str)."""
-    argument = exc.args[0] if exc.args else ""
-    if isinstance(argument, bytes):
-        return argument.decode("utf-8", "backslashreplace")
-    return str(argument)
-
-
-def _cmd_fetch(args: argparse.Namespace) -> int:
-    """Download one mailbox with the console POP3 client and print it."""
-    config = _load_config(args.config)
-    if config is None:
-        return 2
-    host = args.host if args.host is not None else config.settings.pop3_host
-    port = args.port if args.port is not None else config.settings.pop3_port
-    try:
-        messages = clients.fetch_messages(
-            host,
-            port,
-            args.user,
-            args.password,
-            limit=args.limit,
-            top_lines=args.top,
-            delete=args.delete,
-        )
-    except poplib.error_proto as exc:
-        console.err(f"fetch: {_proto_error_text(exc)}")
-        return 1
-    except OSError as exc:
-        console.err(f"fetch: {type(exc).__name__}: {exc}")
-        return 1
-
-    if not messages:
-        console.log(f"fetch: mailbox {args.user} is empty")
-        return 0
-
-    if args.list_only:
-        for message in messages:
-            console.log(
-                f"message {message.number} ({message.size} bytes) "
-                f"From: {message.from_ or '-'} "
-                f"Subject: {message.subject or '-'}"
-            )
-    else:
-        for message in messages:
-            console.log(clients.describe_message(message))
+        if supervisor.state == "RUNNING":
+            supervisor.stop("serve")
+        console.set_sink(None)
+        logger.shutdown()
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse the command line and run the chosen subcommand."""
+    exe_dir = _frozen_exe_dir()
+    if exe_dir is not None:
+        # Anchor the process to the directory that contains the exe file, so
+        # relative paths from config.json (storage_root, archive.root, sqlite
+        # URL) resolve next to the executable, never inside the PyInstaller
+        # bundle or its temp directory.
+        os.chdir(exe_dir)
+    if argv is None:
+        argv = sys.argv[1:]
+    # Legacy compatibility: the old CLI required a "serve" subcommand. The
+    # servers now start without any command, so a leading "serve" is
+    # accepted and silently ignored instead of failing with
+    # "unrecognized arguments".
+    if argv and argv[0] == "serve":
+        argv = argv[1:]
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        return args.func(args)
+        return _cmd_serve(args)
     except KeyboardInterrupt:
-        console.err("interrupted")
         return 130
 
 
-if __name__ == "__main__":  # pragma: no cover - python -m mail_server.main
+if __name__ == "__main__":
     raise SystemExit(main())

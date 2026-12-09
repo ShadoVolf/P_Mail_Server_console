@@ -363,6 +363,23 @@ P_Mail_Server_console/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 8: e2e и README».
 
+### Шаг 9. IMAP-сервер и диагностика перепутанных портов — статус: ВЫПОЛНЕН
+
+Цель: IMAP-клиенты (Thunderbird, Outlook, eM Client) читают те же ящики; перепутанные порты протоколов диагностируются сервером и healthcheck'ом.
+
+Состав работ:
+
+- [x] mail_server/imap_server.py: IMAPServer (asyncio-поток как у POP3) и _IMAPSession (NOT_AUTHENTICATED -> AUTHENTICATED -> SELECTED): LOGIN/AUTHENTICATE PLAIN (логин и логин@домен), CAPABILITY/NOOP/ID/ENABLE/NAMESPACE/LOGOUT, LIST/LSUB (единственная папка INBOX), STATUS, SELECT/EXAMINE, APPEND (литералы), CREATE/DELETE/RENAME отвечают NO, CHECK/CLOSE/EXPUNGE/SEARCH/FETCH/STORE/COPY и UID-варианты (UIDPLUS);
+- [x] FETCH: FLAGS, UID, INTERNALDATE, RFC822.SIZE, ENVELOPE, BODY/BODYSTRUCTURE, RFC822, RFC822.HEADER, RFC822.TEXT, BODY[...] / BODY.PEEK[...] с секциями HEADER, HEADER.FIELDS (.NOT), TEXT и частями <start.count>; неявная установка \\Seen, только для чтения в EXAMINE;
+- [x] SEARCH: флаги, SUBJECT/FROM/TO/CC/BCC/TEXT/BODY, HEADER, KEYWORD, LARGER/SMALLER, даты, множества 1:5,7,* и UID-множества;
+- [x] флаги IMAP в <mailbox>/.imap_flags.json (sidecar рядом с .eml), переживают перезапуск; физическое удаление — EXPUNGE/CLOSE для \\Deleted;
+- [x] config.py: settings.imap_host / imap_port (8143) / imap_auth_required; supervisor.py: жизненный цикл IMAP-службы вместе с SMTP и POP3; webapp.py: IMAP в /api/status, /api/settings и healthcheck; config.example.json дополнен;
+- [x] диагностика перепутанных портов: POP3 при IMAP-пробе («68 capability») отвечает подсказкой «this port speaks POP3, IMAP is served on the imap_port»; USER принимает логин и логин@домен; healthcheck читает приветствие порта и отличает SMTP (220) от POP3 (+OK) и IMAP (* OK), точно называя несовпадение (регрессия из продакшена: «SMTP-сервер выдал +OK POP3 server ready»);
+- [x] веб-интерфейс: плитка IMAP на «Статусе», поля IMAP в настройках, компонент imap в фильтре журнала, IMAP-строка в результате healthcheck; tests/test_imap.py (34 теста через imaplib и сырой сокет), tests/test_pop3.py (+3: подсказка, её отсутствие для POP3-команд, USER@домен), tests/test_webui_server.py (+1 healthcheck-регрессия), tests/test_webui_static_ui.py (+элементы IMAP в app.js);
+- [x] документация: README.md (разделы «Подключение почтового клиента», «IMAP-сервер», таблицы настроек, чек-лист) и docs/IMAP.md.
+
+Приёмка: `python -m pytest` — 188 тестов зелёные (150 прежних + 38 новых); live smoke: письмо по SMTP читается по IMAP (imaplib, логин@домен), подсказка POP3 воспроизводит инцидент из журнала сервера.
+
 ## 8. Итоговая приёмка проекта
 
 - [x] `python -m pytest` проходит все тесты;
@@ -387,6 +404,8 @@ P_Mail_Server_console/
 | 2026-12-05 | 6 | mail_server/clients.py: send_message (EmailMessage: From/To/Subject/Date, текст в UTF-8, сериализация policy.SMTP; AUTH PLAIN, при отказе AUTH LOGIN; sendmail; результат accepted/код ошибки в консоль), fetch_messages (poplib.POP3: USER/PASS, RETR/TOP, разбор From/To/Subject/Date/размер/тело, при delete=True — DELE + QUIT, класс FetchedMessage), describe_message (компактное ASCII-представление, экранирование не-ASCII); tests/test_clients.py (12 тестов: 6 сценариев шага + 6 дополнительных) | python -m pytest — 90 тестов пройдено (78 + 12 clients) |
 | 2026-12-05 | 7 | mail_server/main.py (argparse: подкоманды serve/send/fetch; --config по умолчанию config.json; --host/--port по умолчанию из конфигурации, --limit/--top только неотрицательные; коды выхода: 0 успех, 1 ошибка выполнения, 2 ошибка конфигурации; serve: обработчики SIGINT/SIGTERM устанавливаются до старта серверов, оба сервера останавливаются в обратном порядке), mail_server/__main__.py (точка входа python -m mail_server), console.py финализирован (log/warn/err, строки [HH:MM:SS], экранирование не-ASCII через backslashreplace); tests/test_cli.py (17 тестов: 5 пунктов шага + 12 дополнительных: --help всех подкоманд, остановка по SIGTERM, отсутствие конфига у всех подкоманд с кодом 2, значение --config по умолчанию, --list-only, --delete, неверный POP3-пароль с кодом 1, пароли не попадают в вывод) | python -m pytest — 107 тестов пройдено (90 + 17 cli); коммит 76c0460 |
 | 2026-12-05 | 8 | tests/test_e2e.py (5 тестов: 4 сценария шага — полный цикл send -> fetch в режиме без пароля и в режиме с паролем с совпадением содержимого, письмо нескольким получателям с побайтовой копией в каждом ящике, fetch с --delete с пустым повторным fetch; плюс смешанный режим — открытый ящик при включённых флагах; всё на настоящих процессах: serve как отдельный процесс, send/fetch как процессы CLI, реальный config.json и каталог хранения; проверки: ASCII-вывод serve и CLI, отсутствие паролей в выводе, чистая остановка serve с кодом 0), README.md (назначение, требования, установка, формат config.json с таблицами настроек и ящиков, режимы паролей двух уровней, команды serve/send/fetch с примерами, хранилище, запуск тестов, структура проекта) | python -m pytest — 112 тестов пройдено (107 + 5 e2e); ручная проверка serve/send/fetch (ASCII-вывод, коды выхода, чистая остановка по SIGTERM); print только в console.py; коммит dc37182 |
+
+| 2026-12-09 | 9 | IMAP-сервер (mail_server/imap_server.py: RFC 3501 subset, флаги в .imap_flags.json, UIDPLUS), supervisor/config/webapp/config.example для IMAP, диагностика перепутанных портов (подсказка POP3 + healthcheck с проверкой приветствия протокола), веб-интерфейс (плитка IMAP, настройки, журнал, healthcheck), tests/test_imap.py + дополнения test_pop3/test_webui_server/test_webui_static_ui, README.md и docs/IMAP.md | python -m pytest — 188 тестов пройдено; live smoke SMTP -> IMAP и подсказка «68 capability» на POP3-порту |
 
 Новые записи добавляются после каждого завершённого шага.
 

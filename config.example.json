@@ -4,12 +4,150 @@
     "smtp_port": 8010,
     "pop3_host": "127.0.0.1",
     "pop3_port": 8015,
+    "imap_host": "127.0.0.1",
+    "imap_port": 8143,
     "smtp_auth_required": true,
     "pop3_auth_required": true,
+    "imap_auth_required": true,
     "storage_root": "mail_storage"
   },
   "mailboxes": [
-    {"login": "alice", "password": "secret-alice", "domain": "example.local"},
-    {"login": "bob",   "password": "",             "domain": "example.local"}
-  ]
+    {
+      "login": "alice",
+      "password": "secret-alice",
+      "domain": "example.local"
+    },
+    {
+      "login": "bob",
+      "password": "",
+      "domain": "example.local"
+    },
+    {
+      "login": "l_kobuzova",
+      "password": "Qwerty14",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "dima",
+      "password": "Arcanum666",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "a_bichin",
+      "password": "Qwerty76",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "l_slacheva",
+      "password": "Qwerty2",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "o_vorobieva",
+      "password": "Qwerty73",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "klim",
+      "password": "Qwerty84",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "rassvet",
+      "password": "Qwerty63",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "i_sarina",
+      "password": "Qwerty68",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "j_kolpakov",
+      "password": "Qwerty62",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "n_kulakov",
+      "password": "Qwerty16",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "s_chernorichky",
+      "password": "Qwerty4",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "h_punda",
+      "password": "Qwerty20",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "l_golovkova",
+      "password": "Qwerty71",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "kamochkin",
+      "password": "Qwerty43",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "u_lutfulina",
+      "password": "Qwerty19",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "draginskay",
+      "password": "Qwerty92",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "kosygina",
+      "password": "Qwerty89",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "parchukov",
+      "password": "Qwerty90",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "a_naumov",
+      "password": "Qwerty91",
+      "domain": "morion.npk2"
+    },
+    {
+      "login": "borodkin",
+      "password": "Qwerty93",
+      "domain": "morion.npk2"
+    }
+  ],
+  "webui": {
+    "enabled": true,
+    "auth_enabled": true,
+    "host": "127.0.0.1",
+    "port": 8089,
+    "admin_password": "1234",
+    "admin_login": "admin"
+  },
+  "database": {
+    "enabled": true,
+    "url": "mysql+mysqlconnector://xampp:43FPa!29S8HQeAW@MES1:3306/coordinator",
+    "connect_timeout_seconds": 5,
+    "write_interval_seconds": 1
+  },
+  "llm": {
+    "enabled": true,
+    "base_url": "http://172.16.36.76:1234/v1",
+    "api_key": "",
+    "model": "gemma-4-12b-it-qat",
+    "timeout_seconds": 60,
+    "max_text_length": 4000
+  },
+  "archive": {
+    "root": "archives",
+    "auto_daily_time": "03:00",
+    "retention_days": 90
+  }
 }

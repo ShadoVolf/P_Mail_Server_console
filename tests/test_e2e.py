@@ -1,10 +1,10 @@
 """End-to-end tests (step 8): the full cycle over real processes.
 
 The earlier modules test the servers and the clients inside the
-pytest process; these tests run the real command line instead. One
-``python -m mail_server serve`` process works from a real config.json
-file, ``python -m mail_server send`` and ``fetch`` run as real CLI
-processes against it over TCP, and the letters land in a real
+pytest process; these tests run the real server process instead. One
+``python -m mail_server`` process (no subcommands any more) works
+from a real config.json file, the mail_server.clients module sends
+and fetches against it over TCP, and the letters land in a real
 storage directory as .eml files.
 
 Scenarios of the step 8 checklist in PLAN.md:
@@ -23,14 +23,17 @@ the auth flags are on, but the open mailbox (password "") accepts
 any password on SMTP AUTH and on POP3 PASS.
 
 Every test also holds the console contract of the project: all lines
-of the serve process and of the CLI processes are ASCII only, and no
+of the server process and of the client output are ASCII only, and no
 password ever reaches the output.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import poplib
 import signal
 import smtplib
 import socket
@@ -41,9 +44,11 @@ import time
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from mail_server import clients, console
 from mail_server.storage import MailStorage
 
 HOST = "127.0.0.1"
@@ -116,7 +121,7 @@ def _assert_ascii(lines: list[bytes], what: str) -> None:
 
 
 class _ServeProcess:
-    """One running ``python -m mail_server serve`` subprocess.
+    """One running ``python -m mail_server`` subprocess.
 
     A background reader thread collects the console lines of the
     process as raw bytes, so a test can inspect what the server has
@@ -182,14 +187,12 @@ class _E2E:
         self.smtp_port = smtp_port
         self.pop3_port = pop3_port
 
-    def _run(self, *arguments: str) -> subprocess.CompletedProcess:
-        """Run ``python -m mail_server <arguments>`` and wait."""
-        return subprocess.run(
-            [sys.executable, "-m", "mail_server", *arguments],
-            cwd=str(PROJECT_ROOT),
-            env=_cli_env(),
-            capture_output=True,
-            timeout=CLI_TIMEOUT,
+    def _captured(self, code: int, buffer: io.StringIO) -> SimpleNamespace:
+        """Mimic a CLI CompletedProcess from captured console output."""
+        return SimpleNamespace(
+            returncode=code,
+            stdout=buffer.getvalue().encode("ascii", "backslashreplace"),
+            stderr=b"",
         )
 
     def send(
@@ -200,32 +203,41 @@ class _E2E:
         user: str | None = None,
         password: str | None = None,
         sender: str = "outside@example.com",
-    ) -> subprocess.CompletedProcess:
-        """Run the send CLI against the running serve process."""
-        arguments = [
-            "send",
-            "--config", str(self.config_path),
-            "--from", sender,
-            "--to", recipient,
-            "--subject", subject,
-            "--body", body,
-        ]
-        if user is not None:
-            arguments += ["--user", user]
-        if password is not None:
-            arguments += ["--password", password]
-        return self._run(*arguments)
+    ) -> SimpleNamespace:
+        """Send via mail_server.clients against the running serve process."""
+        buffer = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buffer):
+                refused = clients.send_message(
+                    HOST, self.smtp_port, sender, recipient, subject, body,
+                    user=user, password=password,
+                )
+        except (smtplib.SMTPException, OSError) as exc:
+            with contextlib.redirect_stdout(buffer):
+                console.err(f"send: {type(exc).__name__}: {exc}")
+            return self._captured(1, buffer)
+        return self._captured(1 if refused else 0, buffer)
 
     def fetch(
-        self, user: str, *options: str, password: str | None = None
-    ) -> subprocess.CompletedProcess:
-        """Run the fetch CLI against the running serve process."""
-        arguments = ["fetch", "--config", str(self.config_path),
-                     "--user", user]
-        if password is not None:
-            arguments += ["--password", password]
-        arguments += list(options)
-        return self._run(*arguments)
+        self, user: str, *, password: str | None = None,
+        delete: bool = False,
+    ) -> SimpleNamespace:
+        """Fetch via mail_server.clients against the running serve process."""
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            try:
+                messages = clients.fetch_messages(
+                    HOST, self.pop3_port, user, password, delete=delete
+                )
+            except (poplib.error_proto, OSError) as exc:
+                console.err(f"fetch: {exc}")
+                return self._captured(1, buffer)
+            if not messages:
+                console.log(f"fetch: mailbox {user} is empty")
+                return self._captured(0, buffer)
+            for message in messages:
+                console.log(clients.describe_message(message))
+            return self._captured(0, buffer)
 
     def storage(self) -> MailStorage:
         """A MailStorage view of the real storage directory."""
@@ -258,7 +270,7 @@ def e2e_factory(tmp_path):
         config_path.write_text(json.dumps(data), encoding="utf-8")
 
         process = subprocess.Popen(
-            [sys.executable, "-m", "mail_server", "serve",
+            [sys.executable, "-m", "mail_server",
              "--config", str(config_path)],
             cwd=str(PROJECT_ROOT),
             env=_cli_env(),
@@ -391,8 +403,9 @@ def test_auth_mode_roundtrip(auth_e2e):
 def test_multiple_recipients_roundtrip(open_e2e):
     """Checklist: one message to several recipients; a copy in each mailbox.
 
-    The send CLI takes a single --to, so the message with two RCPT TO
-    addresses goes over raw SMTP, the way an MUA would submit it.
+    The clients module sends to a single recipient, so the message with
+    two RCPT TO addresses goes over raw SMTP, the way an MUA would
+    submit it.
     """
     message = EmailMessage()
     message["From"] = "outside@example.com"
@@ -443,7 +456,7 @@ def test_fetch_delete_empties_mailbox(open_e2e):
     sent = open_e2e.send(subject="delete me", body="gone after fetch")
     assert sent.returncode == 0
 
-    deleted = open_e2e.fetch("alice", "--delete")
+    deleted = open_e2e.fetch("alice", delete=True)
     assert deleted.returncode == 0
     assert b"Subject: delete me" in deleted.stdout
     assert b"gone after fetch" in deleted.stdout
