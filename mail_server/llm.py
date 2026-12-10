@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
+from typing import TYPE_CHECKING
 
 import httpx
 from sqlalchemy import func, select
@@ -16,6 +17,9 @@ from mail_server.config import LlmSettings
 from mail_server.db_log import DbLogger, mail_llm_class
 from mail_server.storage import MailStorage
 from mail_server.system_boxes import CATEGORY_TO_MAILBOX
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle guard, runtime only
+    from mail_server.alerts import AlertClient
 
 SYSTEM_PROMPT = (
     "Ты — классификатор писем почтового сервера. Прочитай письмо и верни СТРОГО JSON без пояснений:\n"
@@ -151,10 +155,19 @@ class LlmClient:
 
 
 class LlmWorker:
-    def __init__(self, settings: LlmSettings, storage: MailStorage, logger: DbLogger) -> None:
+    def __init__(
+        self,
+        settings: LlmSettings,
+        storage: MailStorage,
+        logger: DbLogger,
+        alert_client: "AlertClient | None" = None,
+    ) -> None:
         self.settings = settings
         self.storage = storage
         self.logger = logger
+        # Optional RoketBot alert client: error/warning classifications are
+        # pushed to the chat bot (see mail_server.alerts).
+        self.alert_client = alert_client
         self.queue: asyncio.Queue[tuple[int, str, bytes]] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
@@ -202,6 +215,11 @@ class LlmWorker:
                 self.logger.log_event("WARN", "llm", "classify_fail", f"uid={uid} mailbox={mailbox}")
             else:
                 self.logger.log_event("INFO", "llm", "classify_ok", f"uid={uid} category={res['category']}")
+            # Push LLM-detected problems into the ops chat (RoketBot). The
+            # client filters by alert.llm_categories / llm_min_severity and
+            # is fire-and-forget, so this never blocks the worker loop.
+            if self.alert_client is not None:
+                self.alert_client.notify_llm(uid, mailbox, res)
             # copy the classified letter into the system mailbox of its
             # function (log / warnings / errors). The original stays in
             # the source mailbox; copies saved directly via storage do

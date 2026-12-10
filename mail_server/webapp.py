@@ -8,6 +8,7 @@ import shutil
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse
@@ -48,6 +49,9 @@ from mail_server.net_utils import normalize_bind_host
 from mail_server.storage import MailStorage
 from mail_server.supervisor import ServerConflictError, ServerSupervisor
 
+if TYPE_CHECKING:  # pragma: no cover - runtime passes an AlertClient instance
+    from mail_server.alerts import AlertClient
+
 APP_VERSION = "1.0.0"
 
 # Brute-force protection for the login endpoint (attempts per minute per IP).
@@ -75,6 +79,7 @@ def create_app(
     storage: MailStorage,
     logger: DbLogger,
     llm_worker: LlmWorker | None = None,
+    alert_client: "AlertClient | None" = None,
 ) -> FastAPI:
     app = FastAPI(title="Morion Mail Server Console", version=APP_VERSION)
     boot_time = time.monotonic()
@@ -408,13 +413,14 @@ def create_app(
     async def put_settings(payload: dict):
         prev = supervisor.config
         merged = config_to_dict(prev)
-        for section in ("settings", "webui", "database", "llm", "archive"):
+        for section in ("settings", "webui", "database", "llm", "alert", "archive"):
             if section in payload and isinstance(payload[section], dict):
                 merged[section] = {**merged[section], **payload[section]}
         for secret_cleanup in (
             ("webui", "has_admin_password"),
             ("database", "has_url_password"),
             ("llm", "has_api_key"),
+            ("alert", "has_token"),
         ):
             merged[secret_cleanup[0]].pop(secret_cleanup[1], None)
 
@@ -422,6 +428,9 @@ def create_app(
             merged["webui"]["admin_password"] = prev.webui.admin_password
         if merged["llm"].get("api_key") == "***":
             merged["llm"]["api_key"] = prev.llm.api_key
+        prev_alert_token_masked = "***" if prev.alert.token else ""
+        if merged["alert"].get("token") == prev_alert_token_masked and prev_alert_token_masked:
+            merged["alert"]["token"] = prev.alert.token
         prev_masked_url, _ = mask_db_url(prev.database.url)
         if merged["database"].get("url") == prev_masked_url:
             merged["database"]["url"] = prev.database.url
@@ -447,6 +456,10 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc))
         save_config_atomic(cfg_path, nxt)
         supervisor.apply_config(nxt)
+        # Alert settings apply live: the client swaps settings and the
+        # sender thread picks them up on the next message (no restart).
+        if alert_client is not None:
+            alert_client.reload(nxt.alert)
         requires_restart = [
             f
             for f, old_v, new_v in (
@@ -465,7 +478,7 @@ def create_app(
         ]
         changed_fields = [
             f"{sec}.{k}"
-            for sec in ("settings", "webui", "database", "llm", "archive")
+            for sec in ("settings", "webui", "database", "llm", "alert", "archive")
             for k in config_to_dict(nxt)[sec]
             if config_to_dict(nxt)[sec][k] != config_to_dict(prev)[sec][k]
         ]
@@ -488,6 +501,8 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc))
         prev = supervisor.config
         supervisor.apply_config(nxt)
+        if alert_client is not None:
+            alert_client.reload(nxt.alert)
         logger.log_event("INFO", "serve", "config_reloaded", "reloaded from disk")
         res = mask_config(nxt)
         res["requires_restart"] = [
@@ -865,6 +880,37 @@ def create_app(
             f"base_url={base_url} models={result.get('models', 0)}",
         )
         return result
+
+    @app.post("/api/alert/test", dependencies=[Depends(require_token)])
+    async def alert_test(payload: dict | None = Body(default=None)):
+        """Synchronous test POST to the RoketBot alert server.
+
+        Sends one real ``info`` alert (or the requested level) bypassing the
+        queue/dedup/rate limit, so the operator gets immediate feedback about
+        reachability, the token and the target channel.
+        """
+        if alert_client is None:
+            raise HTTPException(status_code=400, detail="alert client is not initialized")
+        body = payload or {}
+        level = str(body.get("level") or "info")
+        # send_test performs a blocking HTTP POST -> run it on a worker
+        # thread so the event loop (and the whole web console) stays free.
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, lambda: alert_client.send_test(level=level))
+        logger.log_event(
+            "INFO" if result.get("ok") else "WARN",
+            "web",
+            "alert_test",
+            f"level={level} ok={result.get('ok')} detail={str(result.get('detail') or result.get('error', ''))[:100]}",
+        )
+        return result
+
+    @app.get("/api/alert/stats", dependencies=[Depends(require_token)])
+    async def alert_stats():
+        """Delivery counters of the alert client (sent/failed/dropped/...)."""
+        if alert_client is None:
+            raise HTTPException(status_code=400, detail="alert client is not initialized")
+        return alert_client.stats()
 
     @app.post("/api/server/healthcheck", dependencies=[Depends(require_token)])
     async def server_healthcheck(payload: dict | None = Body(default=None)):
