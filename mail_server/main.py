@@ -6,7 +6,7 @@ servers right away. All management (mailboxes, messages, archives, logs,
 settings) is done through the web interface; the console only shows its
 link, for example::
 
-    [12:00:00] Web console: http://127.0.0.1:8089
+    [12:00:00] Web console: http://127.0.0.1:8080
 
 The config file is looked up next to the exe file in a frozen (PyInstaller)
 build, or in the current working directory when running from source.

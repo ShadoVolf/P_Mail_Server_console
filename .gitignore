@@ -5,3 +5,5 @@ mail_storage/
 config.json
 archives/
 mail_server.db
+build/
+dist/

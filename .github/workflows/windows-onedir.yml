@@ -1,0 +1,42 @@
+name: Windows onedir build
+
+on:
+  push:
+    branches:
+      - build/windows-exe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build onedir distribution
+        run: python tools/build_release.py
+
+      - name: Smoke-test executable
+        run: dist/PMailServerConsole/PMailServerConsole.exe --help
+
+      - name: Upload onedir directory
+        uses: actions/upload-artifact@v4
+        with:
+          name: PMailServerConsole-windows-onedir
+          path: |
+            dist/PMailServerConsole/
+            dist/releases/P_Mail_Server_console-windows-x86_64.zip
+            dist/releases/P_Mail_Server_console-windows-x86_64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0

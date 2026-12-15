@@ -13,6 +13,14 @@
 - весь вывод в консоль — только ASCII-символы: не-ASCII данные (например, тема письма на русском) экранируются, пароли никогда не печатаются;
 - оповещения в чат-бот: собственные предупреждения и ошибки сервера, а также ошибки/предупреждения, найденные LLM в письмах, отправляются в alert HTTP-сервер RoketBot и далее в канал Rocket.Chat (секция `alert` в config.json, подробнее — `docs/ALERTS.md`).
 
+## Документация
+
+- [Полный справочник конфигурации](docs/CONFIGURATION.md) — все секции, параметры, значения по умолчанию и примеры.
+- [Эксплуатация и безопасность](docs/OPERATIONS.md) — запуск, сеть, защита, журналы, резервное копирование и диагностика.
+- [HTTP API веб-консоли](docs/API.md) — маршруты, авторизация и WebSocket.
+- [Сборка релиза](docs/RELEASE.md) — тестирование, PyInstaller и создание ZIP-архива.
+- [Протокол IMAP](docs/IMAP.md) и [оповещения](docs/ALERTS.md).
+
 ## Требования
 
 - Python 3.10 или новее (проверено на Python 3.12);
@@ -25,6 +33,8 @@ git clone https://github.com/ShadoVolf/P_Mail_Server_console.git
 cd P_Mail_Server_console
 python -m pip install -r requirements.txt
 ```
+
+Файл `config.example.json` содержит только демонстрационные значения. Перед запуском замените пароли и проверьте настройки доступа; не используйте файл примера как готовую production-конфигурацию.
 
 ## Конфигурация
 
@@ -122,7 +132,7 @@ PMailServerConsole.exe
 [12:00:00] SMTP listening on 127.0.0.1:8025
 [12:00:00] POP3 listening on 127.0.0.1:8110
 [12:00:00] IMAP listening on 127.0.0.1:8143
-[12:00:00] Web console: http://127.0.0.1:8089
+[12:00:00] Web console: http://127.0.0.1:8080
 ```
 
 Управление сервером — через веб-интерфейс, ссылка на который печатается строкой `Web console:`. Остановка: Ctrl+C (SIGINT) или SIGTERM; оба сервера останавливаются корректно, процесс завершается с кодом 0.
@@ -173,6 +183,8 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
+Инструкции по созданию переносимого каталога PyInstaller и ZIP-релиза для текущей операционной системы приведены в [docs/RELEASE.md](docs/RELEASE.md).
+
 Набор тестов покрывает конфигурацию, хранилище, SMTP-сервер, POP3-сервер, IMAP-сервер (tests/test_imap.py: авторизация, SELECT/FETCH/STORE/SEARCH/EXPUNGE/APPEND, флаги, UID-команды, client-side сценарий imaplib), клиентов, точку входа, сквозной цикл «отправка -> приём» (tests/test_e2e.py запускает настоящий процесс сервера и работает с ним по TCP через mail_server.clients) и веб-интерфейс (auth, mailboxes, settings, archives, logs, LLM, healthcheck с проверкой приветствия протокола).
 
 ## Структура проекта
@@ -222,7 +234,7 @@ docs/
 - **Настройки** (`#/settings`): редактирование секций `settings` (включая `imap_host`, `imap_port`, `imap_auth_required`), `webui`, `database`, `llm`, `alert`, `archive` с маскированием секретов и перезагрузкой `config.json`; кнопка «Проверить SMTP/POP3/IMAP» вызывает healthcheck, который читает приветствие каждого порта и выявляет перепутанные порты протоколов; панель «Оповещения в чат-бот» с кнопкой отправки тестового сообщения в alert-сервер RoketBot.
 
 ### Настройка БД и LLM
-- **БД журнала (`database.url`)**: строка подключения SQLAlchemy (например, `mysql+mysqlconnector://<user>:<password>@MES1:3306/coordinator` из `DashBoard_New/Options.py` или `sqlite:///mail_server.db` для локальных тестов). Таблицы создаются автоматически при старте, канонический DDL находится в `tools/create_tables.sql`.
+- **БД журнала (`database.url`)**: строка подключения SQLAlchemy (например, `mysql+mysqlconnector://<user>:<password>@<db-host>:3306/<database>` или `sqlite:///mail_server.db` для локальных тестов). Таблицы создаются автоматически при старте, канонический DDL находится в `tools/create_tables.sql`.
 - **LLM (`llm.*`)**: OpenAI-совместимый endpoint (`base_url`, `model`, `api_key`, `timeout_seconds`, `max_text_length`). При `llm.enabled = false` очередь классификации не запускается.
 
 ### Оповещения в чат-бот (RoketBot)
