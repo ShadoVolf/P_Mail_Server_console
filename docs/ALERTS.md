@@ -1,6 +1,6 @@
-# Оповещения в чат-бот (RoketBot) — feature/alert-chat-bot
+# Оповещения в чат-бот (RoketBot)
 
-Ветка `feature/alert-chat-bot` добавляет в P Mail Server автоматическую
+P Mail Server поддерживает автоматическую
 отправку предупреждений и ошибок в чат через alert HTTP-сервер проекта
 [RoketBot](https://github.com/ShadoVolf/RoketBot) (ветка
 `feature/alert-http-server`). Отправляются:
@@ -13,7 +13,7 @@
    писем с категориями `error` и `warning` (настраивается), вместе с
    summary, серьёзностью (severity) и подписью письма.
 
-## Обновление 2026-12-09: диагностика ошибок проверки (#11)
+## Диагностика ошибок проверки
 
 Кнопка «Отправить тестовое сообщение» и фоновая доставка показывают
 **настоящую причину сбоя**, а не обобщённое «alert-сервер недоступен».
@@ -99,8 +99,8 @@
 {
   "alert": {
     "enabled": true,
-    "url": "http://172.16.36.10:8085/alert",
-    "token": "секрет-из-ALERT_HTTP_TOKEN",
+    "url": "http://127.0.0.1:8085/alert",
+    "token": "CHANGE_ME",
     "source": "P Mail Server",
     "min_level": "warning",
     "llm_categories": ["error", "warning"],

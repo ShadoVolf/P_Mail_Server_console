@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Continue'
 $names = @(
     'P Mail Server - SMTP (TCP)',
     'P Mail Server - POP3 (TCP)',
+    'P Mail Server - IMAP (TCP)',
     'P Mail Server - Web Console (TCP)'
 )
 foreach ($n in $names) {

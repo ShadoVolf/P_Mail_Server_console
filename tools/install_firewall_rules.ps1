@@ -6,8 +6,8 @@
 .DESCRIPTION
     Run as Administrator. Port numbers are read from config.json
     (next to the exe or next to this script). If config.json is not
-    found, defaults from config.example.json are used:
-    SMTP 8010, POP3 8015, Web 8089.
+    found, application defaults are used:
+    SMTP 8025, POP3 8110, IMAP 8143, Web 8080.
 
     Usage:
       powershell -ExecutionPolicy Bypass -File .\install_firewall_rules.ps1
@@ -34,15 +34,17 @@ if (-not $ConfigPath) {
     }
 }
 
-$smtpPort = 8010
-$pop3Port = 8015
-$webPort  = 8089
+$smtpPort = 8025
+$pop3Port = 8110
+$imapPort = 8143
+$webPort  = 8080
 
 if ($ConfigPath -and (Test-Path $ConfigPath)) {
     Write-Host "Reading ports from: $ConfigPath"
     $cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($cfg.settings.smtp_port) { $smtpPort = [int]$cfg.settings.smtp_port }
     if ($cfg.settings.pop3_port) { $pop3Port = [int]$cfg.settings.pop3_port }
+    if ($cfg.settings.imap_port) { $imapPort = [int]$cfg.settings.imap_port }
     if ($cfg.webui.port)         { $webPort  = [int]$cfg.webui.port }
 }
 else {
@@ -55,6 +57,7 @@ else {
 $rules = @(
     @{ Name = 'P Mail Server - SMTP (TCP)';        Port = $smtpPort },
     @{ Name = 'P Mail Server - POP3 (TCP)';        Port = $pop3Port },
+    @{ Name = 'P Mail Server - IMAP (TCP)';        Port = $imapPort },
     @{ Name = 'P Mail Server - Web Console (TCP)'; Port = $webPort }
 )
 
@@ -87,4 +90,5 @@ Write-Host ''
 Write-Host 'NOTE: for access from other computers the server must also LISTEN on'
 Write-Host 'the LAN interface, not only on 127.0.0.1:'
 Write-Host '  settings.smtp_host = "0.0.0.0", settings.pop3_host = "0.0.0.0",'
+Write-Host '  settings.imap_host = "0.0.0.0",'
 Write-Host '  webui.host = "0.0.0.0"  (in config.json)'
